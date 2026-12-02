@@ -15,6 +15,12 @@ import pytest
 import server
 
 
+@pytest.fixture(autouse=True)
+def _no_other_lamps(monkeypatch):
+    """Publishing compares the name with every lamp in the store (v1.332)."""
+    monkeypatch.setattr(server, '_light_products_all', lambda store, fields='': [])
+
+
 class _R:
     def __init__(self, status=200, body=None):
         self.status_code = status

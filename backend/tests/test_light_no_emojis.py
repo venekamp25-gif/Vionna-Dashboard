@@ -3,7 +3,15 @@
 
 venek, 2026-09-29: 22 of 112 .com descriptions carried ✔/✅/☀ emojis. The
 Home Decor portal's copy goes through _md_strip on generate AND publish."""
+import pytest
+
 import server
+
+
+@pytest.fixture(autouse=True)
+def _no_other_lamps(monkeypatch):
+    """Publishing compares the name with every lamp in the store (v1.332)."""
+    monkeypatch.setattr(server, '_light_products_all', lambda store, fields='': [])
 
 
 def test_emoji_bullets_become_dash_bullets_and_other_emojis_go():

@@ -50,6 +50,8 @@ lighting_tokens.json
 backend/lighting_tokens.json
 lighting_history.jsonl
 backend/lighting_history.jsonl
+lighting_history.jsonl.started
+backend/lighting_history.jsonl.started
 
 # What-to-list research state (competitor domains, traffic, verdicts, scan cache).
 # publish-update.bat does `git add -A` into a PUBLIC repo — these must never ride along.

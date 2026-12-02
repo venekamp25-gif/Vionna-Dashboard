@@ -78,7 +78,8 @@ def test_a_bot_check_page_from_the_browser_is_rejected(monkeypatch):
 def test_home_decor_workbench_has_both_fallback_routes():
     """The 429 message pointed at a paste workaround the Home Decor page did
     not have. Both routes must stay wired in."""
-    src = (ROOT / 'frontend' / 'components' / 'lighting' / 'HomeDecorWorkbench.tsx').read_text(encoding='utf-8')
+    folder = ROOT / 'frontend' / 'components' / 'lighting'
+    src = ' '.join(p.read_text(encoding='utf-8') for p in sorted(folder.glob('*.ts*')))
     assert 'api.scrapeFromBrowser(' in src, 'Home Decor import no longer reads a refused shop from the browser'
     assert '<ManualPasteModal' in src, 'Home Decor import lost the manual-paste fallback'
     assert 'classifyScrapeError(' in src
