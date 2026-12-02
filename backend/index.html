@@ -2231,9 +2231,12 @@ Solène er en kjole, der er nem at tage på, og som føles behagelig fra morgen 
     const bar = document.getElementById('authBar');
     const dk  = s.dk  ? '✓ DK' : '<a href="/auth/dk" style="color:#c0392b;font-weight:700">⚠ Authorize DK</a>';
     const fr  = s.fr  ? '✓ FR' : '<a href="/auth/fr" style="color:#c0392b;font-weight:700">⚠ Authorize FR</a>';
-    const ai  = s.anthropic ? '✓ Claude' : '⚠ Add Anthropic key in .env';
+    // claude.ok = what the daily check found: true / false / null (not known)
+    const ok  = s.claude ? s.claude.ok : null;
+    const ai  = !s.anthropic ? '⚠ Add Anthropic key in .env'
+              : ok === true ? '✓ Claude' : ok === false ? '⚠ Claude does not work' : '? Claude (not known)';
     bar.innerHTML = `${dk} &nbsp;·&nbsp; ${fr} &nbsp;·&nbsp; ${ai}`;
-    bar.style.color = (s.dk && s.fr && s.anthropic) ? '#2d7a4f' : '#8a5a1a';
+    bar.style.color = (s.dk && s.fr && s.anthropic && ok === true) ? '#2d7a4f' : '#8a5a1a';
   }
 
   function handleManualImages(input) {

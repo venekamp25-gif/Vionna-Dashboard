@@ -5,6 +5,7 @@ import { useToneReferences, ToneReferences } from "@/lib/toneReference";
 import { StoreKey, STORE_CONFIG, STORE_KEYS } from "@/lib/store";
 import { Button } from "@/components/ui/Button";
 import { api, backendAuthUrl } from "@/lib/api";
+import { claudeVerdict, type ClaudeVerdict } from "@/lib/claudeStatus";
 import { useProduct } from "@/lib/product";
 
 interface Props {
@@ -617,10 +618,8 @@ export function SettingsModal({ open, onClose }: Props) {
             {health ? (
               <div className="text-[12px] text-text-dim space-y-2 mb-3">
                 <div>
-                  Backend <strong>v{health.version}</strong> · Anthropic{" "}
-                  <span className={health.anthropic ? "text-accent" : "text-danger"}>
-                    {health.anthropic ? "✓" : "✕"}
-                  </span>{" "}
+                  Backend <strong>v{health.version}</strong> · Claude{" "}
+                  <ClaudeMark verdict={claudeVerdict(health.anthropic, health.claude_models)} />{" "}
                   · Higgsfield CLI{" "}
                   <span className={health.higgsfield_cli ? "text-accent" : "text-warning"}>
                     {health.higgsfield_cli ? "✓" : "✕"}
@@ -980,6 +979,17 @@ export function SettingsModal({ open, onClose }: Props) {
         </div>
       </div>
     </div>
+  );
+}
+
+/** Does Claude answer? With the reason when it does not, or when we do not know. */
+function ClaudeMark({ verdict }: { verdict: ClaudeVerdict }) {
+  const colour = { ok: "text-accent", warn: "text-warning", fail: "text-danger" }[verdict.level];
+  return (
+    <span className={colour} title={verdict.text}>
+      {verdict.mark}
+      {verdict.level === "ok" ? "" : ` (${verdict.text})`}
+    </span>
   );
 }
 

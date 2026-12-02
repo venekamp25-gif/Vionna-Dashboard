@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { api, BackendStatus } from "@/lib/api";
 import { BUILD_SHA } from "@/lib/buildInfo";
+import { claudeVerdict } from "@/lib/claudeStatus";
 import { HealthCheckModal } from "./HealthCheckModal";
 
 type ConnState = "checking" | "ok" | "fail";
@@ -69,14 +70,19 @@ export function BackendStatusBadge() {
   if (status?.dk) parts.push("DK ✓"); else parts.push("DK ⚠");
   if (status?.fr) parts.push("FR ✓"); else parts.push("FR ⚠");
   if (status?.fi) parts.push("FI ✓"); else parts.push("FI ⚠");
-  if (status?.anthropic) parts.push("Claude ✓"); else parts.push("Claude ⚠");
-  const anyDegraded = !status?.dk || !status?.fr || !status?.fi || !status?.anthropic;
+  const claude = claudeVerdict(status?.anthropic, status?.claude);
+  parts.push(`Claude ${claude.level === "fail" ? "⚠" : claude.mark}`);
+  const anyDegraded = !status?.dk || !status?.fr || !status?.fi || claude.level !== "ok";
 
   return wrap(
     <span className={`flex items-center gap-1.5 ${anyDegraded ? "text-warning" : "text-accent"}`}>
       <span className={`w-1.5 h-1.5 rounded-full ${anyDegraded ? "bg-warning" : "bg-accent"}`} />
       {parts.join(" · ")}
     </span>,
-    anyDegraded ? "Some subsystems are degraded — click for details" : "Backend connection OK"
+    claude.level !== "ok"
+      ? `Claude: ${claude.text}`
+      : anyDegraded
+      ? "Some subsystems are degraded — click for details"
+      : "Backend connection OK"
   );
 }

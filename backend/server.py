@@ -1,6 +1,6 @@
 import os, sys, json, re, hashlib, hmac, base64, secrets, urllib.parse, subprocess, tempfile, shutil, platform, unicodedata, datetime, time, threading, logging, functools
 from functools import wraps
-from flask import Flask, request, redirect, session, jsonify, send_from_directory, g
+from flask import Flask, request, redirect, session, jsonify, send_from_directory, g, has_request_context
 from flask_cors import CORS
 from werkzeug.exceptions import HTTPException
 import requests as req
@@ -83,15 +83,17 @@ ANTHROPIC_KEY  = os.getenv('ANTHROPIC_API_KEY')
 #
 # Every call now goes through _claude_client(). When a model is gone (the API
 # answers 404) the next model of its chain answers instead, Slack hears about it
-# once, and _llm_watch_loop looks ahead every day. /api/health shows the state.
+# once, and _llm_watch_loop asks every model in use one tiny question a day.
+# /api/health shows what it found, and so does the portal's Claude badge.
 #
-# Why each stand-in carries its own "thinking off" switch: the newer models think
-# by default. That eats max_tokens, and the pinned SDK (0.40.0) crashes on a
-# thinking block (AttributeError on '__discriminator__', measured 2026-12-02).
+# Why the newer models carry a "thinking off" switch: they think by default. That
+# eats max_tokens, and the pinned SDK (0.40.0) cannot read a thinking block.
 # The models do not agree on the word for "off"; all of these were tried live.
 _LLM_CHAINS = {
     'claude-sonnet-4-6': ('claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5'),
-    'claude-haiku-4-5': ('claude-haiku-5-5', 'claude-sonnet-4-6', 'claude-sonnet-5'),
+    # Haiku 4.5 was promised until 15 Oct 2026 only. Since v1.334 Haiku 5.5 does
+    # the work, and 4.5 is its first stand-in for as long as it lasts.
+    'claude-haiku-5-5': ('claude-haiku-4-5', 'claude-sonnet-4-6', 'claude-sonnet-5'),
 }
 _LLM_THINKING_OFF = {
     'claude-sonnet-5': {'type': 'disabled'},
@@ -111,8 +113,18 @@ _LLM_NOT_BEFORE = {
 }
 _LLM_TOKEN_HEADROOM = 1.4        # the newer tokenizer needs ~30% more for the same text
 _LLM_GONE_RETRY_S = 6 * 3600     # ask a missing model again after this long
+# Nobody waits without an answer. The SDK's own default is ten minutes per try and
+# three tries. Here one try of a short answer gets 45 seconds (a long text more,
+# see _llm_seconds), and there is one retry. Some clicks ask Claude several things
+# in a row (keywords for three markets, publishing): once one of those waited in
+# vain, the next ones of that click get one try of half the time.
+_LLM_SECONDS = 45
+_LLM_RETRIES = 1
+_LLM_IN_VAIN = 20                # seconds lost on one call before we call it waiting
+_LLM_STATE_MAX_AGE_S = 36 * 3600 # an older check is no longer an answer
 _LLM_GONE = {}                   # model -> time.time() of its last 404
-_LLM_STATE = {'ok': None, 'detail': 'not checked yet', 'checked': None, 'missing': [], 'soon': []}
+_LLM_STATE = {'ok': None, 'detail': 'not checked yet', 'checked': None, 'at': 0, 'missing': [], 'soon': [],
+              'models': {}}
 _LLM_LOCK = threading.Lock()
 LLM_WATCH_STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'llm_watch.json')
 
@@ -133,30 +145,116 @@ def _llm_candidates(model, forced_tool=False):
     return [m for m in chain if m not in gone] + [m for m in chain if m in gone]
 
 
-def _llm_alert(key, text, every_days=14):
-    """One Slack line per subject, not one per call and not one per restart."""
+# ── reading an answer ──
+class ClaudeNoText(RuntimeError):
+    """Claude answered, but not with a text we may use. The sentence is meant for
+    the operator. Never read this as an empty result: the question is still open."""
+    SAY = {'refusal': 'Claude refused to answer this. Change the text or the photo and try again.',
+           'cut_off': 'Claude stopped halfway: the answer was too long. Try again.',
+           'empty': 'Claude gave an empty answer. Try again.'}
+
+    def __init__(self, why):
+        super().__init__(self.SAY[why])
+        self.why = why
+
+
+def _llm_stopped(stop_reason):
+    """'refusal' or 'cut_off' when an answer is not a whole answer, else None."""
+    if stop_reason == 'refusal':
+        return 'refusal'
+    return 'cut_off' if stop_reason in ('max_tokens', 'model_context_window_exceeded') else None
+
+
+def _llm_text(msg):
+    """The text of one answer: all its text blocks, nothing else (a thinking block
+    may come first). A refusal, a cut-off answer or no text at all is an ERROR.
+    Every call site reads its answer here (test_every_answer_is_read_in_one_place)."""
+    def get(o, name, default=None):      # an SDK object, or the JSON of a raw call
+        return o.get(name, default) if isinstance(o, dict) else getattr(o, name, default)
+    text = ''.join(str(get(b, 'text') or '') for b in (get(msg, 'content') or []) if get(b, 'type', 'text') == 'text')
+    why = _llm_stopped(get(msg, 'stop_reason')) or (None if text.strip() else 'empty')
+    if why:
+        print(f'[llm] no usable answer from {get(msg, "model")}: {why}')
+        raise ClaudeNoText(why)
+    return text
+
+
+# ── telling venek ──
+def _llm_watch_read():
+    """llm_watch.json: {subject: when Slack accepted it}, plus '_unsent' (warnings
+    Slack has not accepted yet) and '_last' (what the last daily check found)."""
+    try:
+        with open(LLM_WATCH_STATE, encoding='utf-8') as f:
+            state = json.load(f)
+    except Exception:
+        state = {}
+    state = state if isinstance(state, dict) else {}
+    if not isinstance(state.get('_unsent'), dict):
+        state['_unsent'] = {}
+    return state
+
+
+def _llm_watch_write(state):
+    try:
+        tmp = LLM_WATCH_STATE + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(state, f)
+        os.replace(tmp, LLM_WATCH_STATE)
+    except Exception as e:
+        print(f'[llm] state save failed: {e}')
+
+
+def _llm_alert(key, text, every_days=14, send=True):
+    """One Slack line per subject, not one per call and not one per restart. It
+    counts as told only after Slack said ok. Until then it waits for the next
+    daily check, not for the next user: Slack may need ten seconds to say no.
+    send=False only puts it in line (the daily check sends all at its end)."""
     with _LLM_LOCK:
-        try:
-            with open(LLM_WATCH_STATE, encoding='utf-8') as f:
-                state = json.load(f)
-        except Exception:
-            state = {}
-        state = state if isinstance(state, dict) else {}
-        if time.time() - float(state.get(key) or 0) < every_days * 86400:
+        state = _llm_watch_read()
+        told = state.get(key)
+        if isinstance(told, (int, float)) and time.time() - told < every_days * 86400:
             return False
+        waiting = key in state['_unsent']
+        state['_unsent'][key] = text
+        _llm_watch_write(state)
+    return _llm_deliver(key, text) if send and not waiting else False
+
+
+def _llm_deliver(key, text):
+    """Send one warning. True only when Slack accepted it."""
+    if _blog_slack(text) is not True:
+        print(f'[llm] Slack did not accept the warning {key!r}; trying again at the next daily check')
+        return False
+    with _LLM_LOCK:
+        state = _llm_watch_read()
+        state['_unsent'].pop(key, None)
         state[key] = time.time()
-        try:
-            tmp = LLM_WATCH_STATE + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(state, f)
-            os.replace(tmp, LLM_WATCH_STATE)
-        except Exception as e:
-            print(f'[llm] state save failed: {e}')
-    _blog_slack(text)
+        _llm_watch_write(state)
     return True
 
 
-def _llm_note_gone(model, stand_in):
+def _llm_deliver_waiting():
+    """Part of the daily check: everything Slack has not accepted yet, once more."""
+    with _LLM_LOCK:
+        waiting = dict(_llm_watch_read()['_unsent'])
+    for key, text in waiting.items():
+        _llm_deliver(key, text)
+
+
+def _llm_forget(keys):
+    """The problem is over: the next one is news again, and a warning that never
+    got out is no longer true."""
+    with _LLM_LOCK:
+        state = _llm_watch_read()
+        before = json.dumps(state, sort_keys=True)
+        for key in keys:
+            state.pop(key, None)
+            state['_unsent'].pop(key, None)
+        if json.dumps(state, sort_keys=True) != before:
+            _llm_watch_write(state)
+
+
+def _llm_note_gone(model, stand_in, send=True):
     """Remember that a model is gone, and tell venek once (Dutch, plain words)."""
     _LLM_GONE[_llm_base(model)] = time.time()
     print(f'[llm] {model} answered 404 — using {stand_in or "nothing: no stand-in left"}')
@@ -167,20 +265,30 @@ def _llm_note_gone(model, stand_in):
                    if stand_in else
                    (f":rotating_light: *Claude-model weg*: `{model}` bestaat niet meer en er is geen vervanger over. "
                     f"Teksten maken lukt nu niet. Vraag Claude om dit te fixen."),
-                   every_days=7)
+                   every_days=7, send=send)
     except Exception as e:
         print(f'[llm] alert failed: {e}')
 
 
-def _llm_adapt(model, kw):
-    """The same request, in the shape a stand-in accepts."""
+# ── making a call ──
+def _llm_seconds(max_tokens):
+    """The time limit of ONE try: 45 seconds for a short answer, a minute for a
+    product text, almost six for the longest blog article (16000 tokens)."""
+    return min(360, max(_LLM_SECONDS, 30 + int(max_tokens or 0) // 50))
+
+
+def _llm_shape(model, kw):
+    """The same request, in the shape THIS model accepts: no thinking for a model
+    that thinks by default, and for a stand-in room for its tokenizer."""
     out = dict(kw)
-    out['model'] = model
-    if out.get('max_tokens'):
-        out['max_tokens'] = int(out['max_tokens'] * _LLM_TOKEN_HEADROOM)
-    off = _LLM_THINKING_OFF.get(model)
-    if off:
-        out['extra_body'] = {**(out.get('extra_body') or {}), 'thinking': off}
+    if model != kw.get('model'):
+        out['model'] = model
+        if out.get('max_tokens'):
+            out['max_tokens'] = int(out['max_tokens'] * _LLM_TOKEN_HEADROOM)
+    off = _LLM_THINKING_OFF.get(_llm_base(model))
+    extra = out.get('extra_body') or {}
+    if off and 'thinking' not in extra and 'thinking' not in out:
+        out['extra_body'] = {**extra, 'thinking': off}
     return out
 
 
@@ -194,9 +302,7 @@ def _llm_transient(e):
 
 def _llm_raw_body(model, body):
     """The JSON body for a raw HTTP call (no SDK, so no extra_body)."""
-    if model == body.get('model'):
-        return dict(body)
-    out = _llm_adapt(model, body)
+    out = _llm_shape(model, body)
     out.update(out.pop('extra_body', None) or {})
     return out
 
@@ -214,11 +320,23 @@ class _ClaudeMessages:
         choice = kw.get('tool_choice')
         forced = isinstance(choice, dict) and choice.get('type') in ('tool', 'any')
         first_err, saw_gone = None, False
+        click = has_request_context()        # someone is waiting; the blog engine is not a click
+        hurry = click and g.get('claude_in_vain', False)
         for model in _llm_candidates(want, forced):
+            ask = _llm_shape(model, kw)
+            seconds = ask.get('timeout') or _llm_seconds(ask.get('max_tokens'))
+            if hurry:
+                seconds = seconds / 2
+            if seconds != _LLM_SECONDS:
+                ask['timeout'] = seconds
+            client = self._client.with_options(max_retries=0) if hurry else self._client
+            began = time.time()
             try:
-                msg = self._client.messages.create(**(kw if model == want else _llm_adapt(model, kw)))
+                msg = client.messages.create(**ask)
             except Exception as e:
                 gone = getattr(e, 'status_code', None) == 404
+                if click and _llm_transient(e) and time.time() - began >= _LLM_IN_VAIN:
+                    g.claude_in_vain = True
                 if not gone and (model == want or _llm_transient(e)):
                     raise
                 if gone:
@@ -228,6 +346,8 @@ class _ClaudeMessages:
                 if first_err is None or model == want:
                     first_err = e
                 continue
+            if hurry:
+                g.claude_in_vain = False         # it answers again
             if model != want and saw_gone:
                 _llm_note_gone(want, model)
             return msg
@@ -242,65 +362,170 @@ class _ClaudeClient:
         self.messages = _ClaudeMessages(inner)
 
 
-def _claude_client(api_key=None):
+def _claude_sdk(api_key=None):
+    """The SDK itself, with our time limit and our one retry."""
     import anthropic      # at call time: tests put a fake module/class in its place
-    return _ClaudeClient(anthropic.Anthropic(api_key=api_key or ANTHROPIC_KEY))
+    return anthropic.Anthropic(api_key=api_key or ANTHROPIC_KEY, timeout=_LLM_SECONDS, max_retries=_LLM_RETRIES)
+
+
+def _claude_client(api_key=None):
+    return _ClaudeClient(_claude_sdk(api_key))
 
 
 try:
     import shipping_check as _shipping_check
     _shipping_check.CLIENT_FACTORY = _claude_client
+    _shipping_check.TEXT_READER = _llm_text
 except Exception as _e:
     print(f'[llm] shipping_check keeps its own client: {_e}')
 
 
-def _llm_models_available():
-    """The model ids this key can use, or None when we could not ask."""
-    r = req.get('https://api.anthropic.com/v1/models?limit=1000', timeout=20,
-                headers={'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01'})
-    if r.status_code != 200:
-        return None
-    return {m.get('id') for m in (r.json() or {}).get('data') or [] if m.get('id')}
+# ── the daily check ──
+_LLM_ASK = [{'role': 'user', 'content': 'Reply with the single word OK.'}]
+# What can be wrong besides "the model is gone": the words for /api/health and the
+# badge, and the line for Slack. {m} = the models it goes wrong for.
+_LLM_BROKEN = {
+    'no_key': ('there is no Claude key on the server',
+               ':rotating_light: *Claude-sleutel ontbreekt*: op de server staat geen sleutel voor Claude. Teksten maken '
+               'lukt nu niet. Vraag Claude om dit te fixen.'),
+    'key': ('Claude does not accept our key',
+            ':rotating_light: *Claude-sleutel werkt niet*: Claude weigert de sleutel van het dashboard. Teksten maken '
+            'lukt nu niet. Er moet een nieuwe sleutel op de server. Vraag Claude om hulp.'),
+    'balance': ('the Claude account has no credit left',
+                ':rotating_light: *Claude-tegoed op*: het tegoed of de bestedingslimiet van het Claude-account is op. '
+                'Teksten maken lukt nu niet. Vul het aan bij Claude, onder Billing.'),
+    'permission': ('our key may not use {m}',
+                   ':rotating_light: *Claude-sleutel mag dit niet*: onze sleutel mag {m} niet gebruiken. Een deel van het '
+                   'dashboard werkt nu niet. Vraag Claude om dit te fixen.'),
+    'request': ('Claude rejects our question to {m}',
+                ':rotating_light: *Claude geeft een fout*: een proefvraag aan {m} wordt geweigerd. Een deel van het '
+                'dashboard werkt nu niet. Vraag Claude om dit te fixen.'),
+    'software': ('our own software cannot talk to {m}',
+                 ':rotating_light: *Dashboard kan niet met Claude praten*: de software op de server geeft zelf een fout '
+                 '({m}). Een deel van het dashboard werkt nu niet. Vraag Claude om dit te fixen.'),
+}
+
+
+def _llm_judge(e):
+    """What one failed call says: (False, word) = it does not work and waiting will
+    not help; (None, 'unknown') = we do not know. Busy is never broken or gone."""
+    code = getattr(e, 'status_code', None)
+    text = str(e).lower()
+    if code is None:
+        own_fault = isinstance(e, (TypeError, AttributeError, NameError, ImportError))
+        return (False, 'software') if own_fault else (None, 'unknown')
+    if _llm_transient(e) or not 400 <= code < 500:
+        return None, 'unknown'
+    if code == 402 or (code in (400, 403) and ('credit balance' in text or 'usage limit' in text)):
+        return False, 'balance'
+    return False, {401: 'key', 403: 'permission', 404: 'gone'}.get(code, 'request')
+
+
+def _llm_probe(model):
+    """One tiny real question to exactly this model, no stand-in (about $0.0001).
+    (True, 'ok') / (False, why) / (None, 'unknown'). Any answer at all means it works."""
+    try:
+        msg = _claude_sdk().messages.create(**_llm_shape(model, {'model': model, 'max_tokens': 16, 'messages': _LLM_ASK}))
+        answered = bool(getattr(msg, 'stop_reason', None) or getattr(msg, 'content', None))
+        return (True, 'ok') if answered else (None, 'unknown')
+    except Exception as e:
+        yes, word = _llm_judge(e)
+        print(f'[llm] check {model}: {word} ({type(e).__name__} {getattr(e, "status_code", "")})')
+        return yes, word
 
 
 def _llm_check_once(today=None):
-    """Are the models we use still there, and for how long? Three outcomes:
-    ok True / False / None (could not check — never a verdict)."""
-    if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
-        res = {'ok': None, 'detail': 'no API key', 'missing': [], 'soon': []}
-    else:
-        try:
-            ids = _llm_models_available()
-        except Exception as e:
-            ids = None
-            print(f'[llm] model list failed: {type(e).__name__}')
-        if not ids:
-            res = {'ok': None, 'detail': 'could not read the model list', 'missing': [], 'soon': []}
+    """Does every model in use answer, and for how long is it promised? One tiny
+    real question per model, so a broken key or an empty account shows too. Three
+    outcomes: ok True / False / None (could not ask, never a verdict)."""
+    day = today or datetime.date.today()
+    answers, broken, missing, dead, unsure = {}, {}, [], [], []
+
+    def ask(model):
+        if model not in answers:
+            answers[model] = _llm_probe(model)
+            if answers[model][0]:
+                _LLM_GONE.pop(_llm_base(model), None)
+                _llm_forget((f'gone:{_llm_base(model)}:ok', f'gone:{_llm_base(model)}:stuck'))
+            elif answers[model][1] == 'gone':
+                _LLM_GONE[_llm_base(model)] = time.time()
+        return answers[model]
+
+    has_key = bool(ANTHROPIC_KEY and ANTHROPIC_KEY != 'VOELINJEYHIER')
+    for m in sorted(_LLM_CHAINS):
+        yes, word = ask(m) if has_key else (False, 'no_key')
+        if yes:
+            continue
+        if yes is None:
+            unsure.append(m)
+        elif word != 'gone':
+            broken.setdefault(word, []).append(m)
         else:
-            have = {_llm_base(i) for i in ids}
-            missing = sorted(m for m in _LLM_CHAINS if m not in have)
-            dead_ends = sorted(m for m in missing if not any(_llm_base(s) in have for s in _LLM_CHAINS[m]))
-            day = today or datetime.date.today()
-            soon = []
-            for m in sorted(_LLM_CHAINS):
-                nb = _LLM_NOT_BEFORE.get(m)
-                if m in have and nb and (datetime.date.fromisoformat(nb) - day).days <= 45:
-                    soon.append({'model': m, 'not_before': nb})
-            res = {'ok': not dead_ends, 'missing': missing, 'soon': soon,
-                   'detail': ('every model is available' if not missing else
-                              'a stand-in is used for: ' + ', '.join(missing) if not dead_ends else
-                              'no model left for: ' + ', '.join(dead_ends))}
-            for m in missing:
-                alive = next((s for s in _LLM_CHAINS[m] if _llm_base(s) in have), None)
-                _llm_note_gone(m, alive)
-            for s in soon:
-                _llm_alert(f"soon:{s['model']}",
-                           f":hourglass: *Claude-model binnenkort weg*: `{s['model']}` mag vanaf {s['not_before']} worden "
-                           f"uitgezet. Het dashboard schakelt dan vanzelf over. Wil je dat nu al rustig laten testen, "
-                           f"vraag het aan Claude.", every_days=365)
-    res['checked'] = datetime.datetime.utcnow().isoformat() + 'Z'
+            missing.append(m)
+            stand_in, doubt = None, False
+            for s in _LLM_CHAINS[m]:
+                if ask(s)[0]:
+                    stand_in = s
+                    break
+                doubt = doubt or ask(s)[0] is None
+            if stand_in or not doubt:
+                _llm_note_gone(m, stand_in, send=False)
+                if not stand_in:
+                    dead.append(m)
+            else:
+                unsure.append(m)        # gone, and its stand-ins are only busy
+
+    for word, models in broken.items():
+        _llm_alert(f'broken:{word}', _LLM_BROKEN[word][1].format(m=', '.join(f'`{m}`' for m in models)),
+                   every_days=1, send=False)
+    if not unsure:
+        _llm_forget([f'broken:{word}' for word in _LLM_BROKEN if word not in broken])
+
+    soon = []
+    for m in sorted(_LLM_CHAINS):
+        until = _LLM_NOT_BEFORE.get(m)
+        left = (datetime.date.fromisoformat(until) - day).days if until else 999
+        if m in missing or left > 45:
+            continue
+        soon.append({'model': m, 'not_before': until, 'passed': left <= 0})
+        if left > 0:
+            _llm_alert(f'soon:{m}',
+                       f":hourglass: *Claude-model binnenkort weg*: `{m}` mag vanaf {until} worden uitgezet. Het "
+                       f"dashboard schakelt dan vanzelf over. Wil je dat nu al rustig laten testen, vraag het aan "
+                       f"Claude.", every_days=365, send=False)
+        else:
+            # A date that has passed is not "soon": it can happen any day now.
+            _llm_alert(f'passed:{m}',
+                       f":warning: *Claude-model over de datum*: `{m}` mag sinds {until} elke dag worden uitgezet. Het "
+                       f"dashboard schakelt dan vanzelf over op `{_LLM_CHAINS[m][0]}`. Vraag Claude om nu al over te "
+                       f"stappen.", every_days=30, send=False)
+
+    parts = [_LLM_BROKEN[word][0].format(m=', '.join(models)) for word, models in broken.items()]
+    if dead:
+        parts.append('no model left for: ' + ', '.join(dead))
+    if unsure:
+        parts.append('could not check: ' + ', '.join(unsure))
+    covered = [m for m in missing if m not in dead and m not in unsure]
+    if covered:
+        parts.append('a stand-in is used for: ' + ', '.join(covered))
+    res = {'ok': False if (broken or dead) else None if unsure else True,
+           'detail': '; '.join(parts) or 'every model answers', 'missing': missing, 'soon': soon,
+           'models': {m: word for m, (_yes, word) in answers.items()},
+           'checked': datetime.datetime.utcnow().isoformat() + 'Z', 'at': time.time()}
     _LLM_STATE.update(res)
+    with _LLM_LOCK:             # a deploy restarts the server: the badge keeps its answer
+        state = _llm_watch_read()
+        state['_last'] = res
+        _llm_watch_write(state)
+    _llm_deliver_waiting()
     return res
+
+
+def _llm_state_load():
+    """After a restart: what the last check found, until the next one has run."""
+    last = _llm_watch_read().get('_last')
+    if isinstance(last, dict) and isinstance(last.get('at'), (int, float)):
+        _LLM_STATE.update({k: last[k] for k in _LLM_STATE if k in last})
 
 
 def _llm_watch_loop():
@@ -310,20 +535,32 @@ def _llm_watch_loop():
             _llm_check_once()
         except Exception as e:
             print(f'[llm] watch error: {e}')
-        # Could not check (network, API hiccup)? Ask again within the hour.
-        time.sleep(24 * 3600 if _LLM_STATE.get('ok') is not None else 3600)
+        # Not known, or not working? Look again within the hour: a busy moment
+        # passes, and a new key or credit has to turn the badge green again.
+        time.sleep(24 * 3600 if _LLM_STATE.get('ok') is True else 3600)
+
+
+def _llm_now():
+    """What we may say about Claude right now: {ok, detail, checked}, from the last
+    daily check. Too long ago = not known. Own sentences only: /api/status is open."""
+    s = dict(_LLM_STATE)
+    hours = int((time.time() - (s.get('at') or 0)) // 3600)
+    if s['checked'] and hours * 3600 >= _LLM_STATE_MAX_AGE_S:
+        s.update(ok=None, detail=f'the last check was {hours} hours ago')
+    return {k: s[k] for k in ('ok', 'detail', 'checked')}
 
 
 def _llm_health():
     """Outcome only, for /api/health: no key, no prompt, no cost."""
     now = time.time()
-    return {'ok': _LLM_STATE['ok'], 'detail': _LLM_STATE['detail'], 'checked': _LLM_STATE['checked'],
-            'missing': list(_LLM_STATE['missing']), 'soon': list(_LLM_STATE['soon']),
+    return {**_llm_now(), 'missing': list(_LLM_STATE['missing']), 'soon': list(_LLM_STATE['soon']),
+            'models': dict(_LLM_STATE['models']),
             'stand_in_used_for': sorted(m for m, t in _LLM_GONE.items() if now - t < 24 * 3600)}
 
 
 if os.getenv('LLM_WATCH') != '0' and os.getenv('DEV_LOCAL') != '1' and 'pytest' not in sys.modules:
     try:
+        _llm_state_load()
         threading.Thread(target=_llm_watch_loop, daemon=True, name='llm-watch').start()
     except Exception as _e:
         print(f'[llm] could not start the model watch: {_e}')
@@ -1026,7 +1263,10 @@ def status():
         'dk': 'dk' in tokens,
         'fr': 'fr' in tokens,
         'fi': 'fi' in tokens,
+        # There is a key. Whether Claude answers is a different question: `claude`
+        # is what the daily check found (ok true / false / null = not known).
         'anthropic': bool(ANTHROPIC_KEY and ANTHROPIC_KEY != 'VOELINJEYHIER'),
+        'claude': _llm_now(),
     })
 
 
@@ -1050,8 +1290,8 @@ def health():
         'stores': {k: (k in tokens) for k in ('dk', 'fr', 'fi')},
         'anthropic': bool(ANTHROPIC_KEY and ANTHROPIC_KEY != 'VOELINJEYHIER'),
         # "A key is present" said nothing while every product text failed for two
-        # days (30 Nov 2026). This is what the daily model check found, plus any
-        # model a stand-in answered for in the last day.
+        # days (30 Nov 2026). This is what the daily check found (one tiny real
+        # question per model), plus any model a stand-in answered for in the last day.
         'claude_models': _llm_health(),
         # "The binary is on disk" was the only thing this said, and during the
         # bug #42 outage it kept saying ✓ while every generate failed. The
@@ -3105,7 +3345,7 @@ def _ocr_chart_image(img_url):
                     'JSON {"headers":[...],"rows":[[...],...]} — first array is the column headers, then one array '
                     'per row; cells as strings, keep numbers + units. If it is NOT a size chart, reply exactly: null'},
             ]}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         if '{' not in txt:
             return None
         obj = json.loads(re.search(r'\{.*\}', txt, re.S).group(0))
@@ -5573,9 +5813,9 @@ def _classify_taxonomy_llm(title, description, image_url=None, category=None):
                            {'type': 'text', 'text': prompt}]
             else:
                 content = prompt
-            msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=140,
+            msg = client.messages.create(model='claude-haiku-5-5', max_tokens=400,
                                          messages=[{'role': 'user', 'content': content}])
-            return (msg.content[0].text if msg.content else '') or ''
+            return _llm_text(msg)
 
         try:
             out = _ask(has_image)
@@ -6379,7 +6619,7 @@ def _type_vision(image_urls):
     client = _claude_client()
     msg = client.messages.create(model=_TYPE_VISION_MODEL, max_tokens=300,
                                  messages=[{'role': 'user', 'content': blocks + [{'type': 'text', 'text': prompt}]}])
-    txt = (msg.content[0].text if msg.content else '') or ''
+    txt = _llm_text(msg)
     m = re.search(r'\{.*\}', txt, re.S)
     if not m:
         raise RuntimeError('no JSON in the answer')
@@ -6757,9 +6997,9 @@ def _derive_seeds_llm(competitor_title, product_name, category, description, sto
             + f"Product name: {product_name}\nCompetitor title: {competitor_title}\n"
             + f"Category: {category}\nDescription: {(description or '')[:500]}\n"
         )
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=300,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=600,
                                      messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         globals()['_LAST_SEED_RAW'] = txt
         m = re.search(r'\{.*\}', txt, re.S)
         data = json.loads(m.group(0)) if m else {}
@@ -7131,7 +7371,7 @@ def _dfs_clean_note(store, status, ok, why):
     _DFS_CLEAN_LAST[store] = rec
 
 
-def _dfs_clean_keywords_llm(keywords, store, max_tokens=2000, status=None):
+def _dfs_clean_keywords_llm(keywords, store, max_tokens=3000, status=None):
     """LLM cleanup: from a keyword list keep only ones relevant to a WOMEN'S fashion
     store (drop other brand names, menswear, kids, off-topic). Keeps the objects,
     just filters. Falls back to the input on any failure (recorded in
@@ -7177,9 +7417,10 @@ def _dfs_clean_keywords_llm(keywords, store, max_tokens=2000, status=None):
         prompt = (subject
                   + "Reply with ONLY a JSON array of the kept keywords, exactly as written.\n\n"
                   + json.dumps(kws, ensure_ascii=False))
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=max_tokens,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=max_tokens,
+                                     timeout=min(90, _llm_seconds(max_tokens)),
                                      messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\[.*\]', txt, re.S)
         if not m:
             _dfs_clean_note(store, status, False, 'no JSON array in the reply (truncated?)')
@@ -7269,9 +7510,9 @@ def _niche_seeds_for_type(product_type, store):
                   f"The terms MUST be written in {lang}, NOT in the input language.\n"
                   f"{examples}\n"
                   f"Return ONLY a JSON array of strings in {lang}.")
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=120,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=300,
                                      messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\[.*\]', txt, re.S)
         seeds = [str(x).strip() for x in json.loads(m.group(0))] if m else [pt]
         return [s for s in seeds if s][:3] or [pt]
@@ -7494,7 +7735,7 @@ def api_what_to_list():
     all_cands = [kw for ranked in seed_ranked.values() for kw in ranked]
     _cl = {'ok': True, 'why': ''}
     cleaned = (all_cands if body.get('no_clean')
-               else _dfs_clean_keywords_llm(all_cands, store, max_tokens=4000, status=_cl))
+               else _dfs_clean_keywords_llm(all_cands, store, max_tokens=5600, status=_cl))
     # Deterministische doelgroep-guard NA de LLM: 'pantalon homme' en 'lasten
     # mekko' kwamen door de cleaner heen (blog-pad had de guard al, dit pad niet).
     cleaned, audience_dropped = _wtl_filter_audience(cleaned)
@@ -8061,16 +8302,14 @@ def _selftest_claude():
     of a few tokens (about $0.0002 together), cached ten minutes and serialised.
     Outcome only: which model answered, never any text."""
     checks = {}
-    for job, model in (('writing', 'claude-sonnet-4-6'), ('reading', 'claude-haiku-4-5-20251001')):
+    for job, model in (('writing', 'claude-sonnet-4-6'), ('reading', 'claude-haiku-5-5')):
         try:
-            msg = _claude_client().messages.create(
-                model=model, max_tokens=12,
-                messages=[{'role': 'user', 'content': 'Reply with the single word OK.'}])
+            msg = _claude_client().messages.create(model=model, max_tokens=32, messages=_LLM_ASK)
             used = str(getattr(msg, 'model', '') or '')
-            checks[job] = {'ok': bool(msg.content and (msg.content[0].text or '').strip()),
-                           'model': used, 'stand_in': _llm_base(used) != _llm_base(model)}
+            checks[job] = {'ok': bool(_llm_text(msg)), 'model': used,
+                           'stand_in': _llm_base(used) != _llm_base(model)}
         except Exception as e:
-            checks[job] = {'ok': False, 'model': model, 'reason': type(e).__name__}
+            checks[job] = {'ok': False, 'model': model, 'reason': getattr(e, 'why', None) or type(e).__name__}
     ok = all(c['ok'] for c in checks.values())
     return {'ok': ok, 'checks': checks,
             'message': ('Claude answers for writing and reading.' if ok else
@@ -13242,7 +13481,7 @@ Antwoord ALLEEN als geldig JSON:
             max_tokens=max_tokens,
             messages=[{'role': 'user', 'content': sub_prompt}]
         )
-        text = msg.content[0].text.strip()
+        text = _llm_text(msg).strip()
         match = re.search(r'\{.*\}', text, re.DOTALL)
         if match:
             out = json.loads(match.group())
@@ -13290,7 +13529,7 @@ Antwoord uitsluitend als geldig JSON zonder extra tekst:
         max_tokens=1200,
         messages=[{'role': 'user', 'content': prompt}]
     )
-    text = msg.content[0].text.strip()
+    text = _llm_text(msg).strip()
     match = re.search(r'\{.*\}', text, re.DOTALL)
     if match:
         out = json.loads(match.group())
@@ -13305,7 +13544,7 @@ Antwoord uitsluitend als geldig JSON zonder extra tekst:
             try:
                 msg2 = client.messages.create(model='claude-sonnet-4-6', max_tokens=1200,
                                               messages=[{'role': 'user', 'content': prompt + fix}])
-                m2 = re.search(r'\{.*\}', (msg2.content[0].text if msg2.content else '') or '', re.DOTALL)
+                m2 = re.search(r'\{.*\}', _llm_text(msg2), re.DOTALL)
                 out2 = json.loads(m2.group()) if m2 else {}
                 if str(out2.get('description') or '').strip() and not _copy_type_problem(out2.get('m_title_specs'), type_cat):
                     out, wrong = out2, None
@@ -13324,6 +13563,7 @@ Antwoord uitsluitend als geldig JSON zonder extra tekst:
 
 
 @app.route('/api/translate_colors', methods=['POST'])
+@require_droplet_token
 def translate_colors():
     """Translate colour-variant names into a store's language.
 
@@ -13335,6 +13575,8 @@ def translate_colors():
     Body:    { "store": "dk|fr|fi", "colors": ["Noir", "Bleu Ciel", ...] }
     Returns: { "colors": ["Sort", "Lyseblå", ...] }  — same order, same length;
              falls back to the input value for any colour the model omits.
+             No usable answer at all = 502 with the reason, never the input words
+             dressed up as a translation.
     """
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return jsonify({'error': 'Anthropic API key missing'}), 400
@@ -13354,7 +13596,6 @@ def translate_colors():
         + f"\n\nAntwoord UITSLUITEND met een geldige JSON-array van exact {len(colors_in)} strings, "
         f"in EXACT dezelfde volgorde, zonder extra tekst. Voorbeeld: [\"Sort\", \"Lyseblå\"]"
     )
-    out = []
     try:
         client = _claude_client()
         msg = client.messages.create(
@@ -13362,14 +13603,14 @@ def translate_colors():
             max_tokens=700,
             messages=[{'role': 'user', 'content': prompt}],
         )
-        text  = msg.content[0].text.strip()
-        match = re.search(r'\[.*\]', text, re.DOTALL)
+        match = re.search(r'\[.*\]', _llm_text(msg), re.DOTALL)
         parsed = json.loads(match.group()) if match else []
-        if isinstance(parsed, list):
-            out = [str(x).strip() for x in parsed]
+        out = [str(x).strip() for x in parsed] if isinstance(parsed, list) else []
+        if not out:
+            raise ValueError('Claude gave no list of colours back')
     except Exception as e:
         print(f"[translate_colors] failed: {e}")
-        out = []
+        return jsonify({'error': f'Could not translate the colours: {str(e)[:160]}'}), 502
     # Reconcile to the input length — keep the model's value where present,
     # else fall back to the original colour so nothing is dropped.
     result = [(out[i] if i < len(out) and out[i] else c) for i, c in enumerate(colors_in)]
@@ -13553,9 +13794,9 @@ def _llm_chart_labels(labels, store):
                       'already %s, return it unchanged. Reply with ONLY a JSON object mapping every '
                       'input label to its translation.\n%s'
                       % (lang, lang, json.dumps(todo, ensure_ascii=False)))
-            msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=600,
+            msg = client.messages.create(model='claude-haiku-5-5', max_tokens=900,
                                          messages=[{'role': 'user', 'content': prompt}])
-            txt = ''.join(getattr(b, 'text', '') for b in msg.content)
+            txt = _llm_text(msg)
             mm = re.search(r'\{.*\}', txt, re.S)
             for k, v in (json.loads(mm.group(0)) if mm else {}).items():
                 if isinstance(v, str) and v.strip():
@@ -16975,7 +17216,7 @@ def _niche_llm(domain, products, profile, hint=''):
     try:
         client = _claude_client()
         msg = client.messages.create(
-            model='claude-haiku-4-5-20251001', max_tokens=120,
+            model='claude-haiku-5-5', max_tokens=300,
             messages=[{'role': 'user', 'content':
                 f'Online store {domain}.'
                 + (f' Its homepage says: "{hint[:500]}".' if hint else '')
@@ -16986,7 +17227,7 @@ def _niche_llm(domain, products, profile, hint=''):
                 '{"womens_fashion": true|false, "kind": "womenswear"|"menswear"|"kids"|"jewelry"|"shoes"|'
                 '"beauty"|"home"|"sport"|"electronics"|"pet"|"food"|"general"|"other"}\n\n'
                 + '\n'.join(lines)}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\{.*\}', txt, re.S)
         data = json.loads(m.group(0)) if m else {}
         wf = data.get('womens_fashion')
@@ -22527,7 +22768,7 @@ def generate_ad_copy():
         try:
             msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=700,
                                          messages=[{'role': 'user', 'content': prompt}])
-            text = msg.content[0].text
+            text = _llm_text(msg)
             m = _re.search(r'\{.*\}', text, _re.DOTALL)
             obj = json.loads(m.group(0)) if m else {}
             out[store] = {
@@ -24359,7 +24600,7 @@ def _blog_learn(min_articles=4):
         )
         msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=700,
                                       messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\[.*\]', txt, re.S)
         rules = [str(x).strip() for x in (json.loads(m.group(0)) if m else []) if str(x).strip()][:8]
     except Exception as e:
@@ -24536,7 +24777,7 @@ def _blog_hot_topics(store, k=3, hdrs=None):
     # ("rugby top 14") that ranked purely on volume — keep womenswear only. The kept
     # set also gates the CLUSTER below: an unfiltered cluster put "adidas bukser" /
     # "carhartt bukser" into the DK article as a competitor-brands section.
-    cands = _dfs_clean_keywords_llm(cands, store, max_tokens=4000)
+    cands = _dfs_clean_keywords_llm(cands, store, max_tokens=5600)
     # Deterministic audience guard on top of the LLM filter: "pantalon homme"
     # (22k searches) slipped through and produced a men's-trousers article on a
     # womenswear shop. High volume, wrong intent — those visitors never convert.
@@ -24808,7 +25049,9 @@ def _blog_llm_tool(client, prompt, tool, max_tokens, need=('body_html',), model=
     stop = getattr(msg, 'stop_reason', None)
     used = getattr(getattr(msg, 'usage', None), 'output_tokens', None)
     ctx = f"stop_reason={stop}, {used} output tokens, max_tokens={max_tokens}"
-    if stop == 'max_tokens':
+    if _llm_stopped(stop) == 'refusal':
+        return None, f"Claude refused to write this ({ctx})", msg
+    if _llm_stopped(stop) == 'cut_off':
         return None, f"output cut off at max_tokens ({ctx})", msg
     block = next((b for b in (getattr(msg, 'content', None) or [])
                   if getattr(b, 'type', None) == 'tool_use'), None)
@@ -25473,7 +25716,7 @@ def _blog_qa_gate(store, art):
         client = _claude_client()
         msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1500,
                                       messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         data = _blog_first_json(txt)
         if data is None:
             return None
@@ -25637,7 +25880,7 @@ def _blog_serp_brief(store, topic):
             continue
     try:
         client = _claude_client()
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=600,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=1000,
                                       messages=[{'role': 'user', 'content':
             f'Search keyword: "{kw}". Below: the current Google top-10 (titles+descriptions) and the '
             'heading structure of the top-ranking articles. Produce a compact competitive brief for a '
@@ -25646,7 +25889,7 @@ def _blog_serp_brief(store, topic):
             '"gaps": ["angles/questions NONE of them covers well — the information gain"], '
             '"target_words": <int, ~10% above the longest ranking article, between 600 and 1400>}\n\n'
             'TOP-10:\n' + '\n'.join(serp_lines) + '\n\nTOP PAGES:\n' + ('\n'.join(page_summaries) or '(none readable)')}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         data = _blog_first_json(txt)
         if not data:
             return None
@@ -25756,13 +25999,13 @@ def _blog_reddit_concerns(store, topic, limit=5):
         return []
     try:
         client = _claude_client()
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=40,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=150,
                                       messages=[{'role': 'user', 'content':
                                       f'Translate the MEANING of this fashion search topic into the short English '
                                       f'phrase a shopper would type on a fashion forum (2-4 words, no quotes). '
                                       f'Use the correct garment word, beware false friends (French "robe" = dress, '
                                       f'Danish "kjole" = dress): "{kw}"'}])
-        raw = ((msg.content[0].text if msg.content else '') or '')
+        raw = _llm_text(msg)
         # haiku sometimes wraps the answer in markdown or adds commentary
         # ('# pants\n\n(or "trousers"...)') — first line, plain words only
         line = next((l for l in raw.splitlines() if l.strip()), '')
@@ -25779,13 +26022,13 @@ def _blog_reddit_concerns(store, topic, limit=5):
         return []
     try:
         client = _claude_client()
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=350,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=600,
                                       messages=[{'role': 'user', 'content':
             f'These are fashion-forum threads about "{query}". Distill the {limit} most common REAL '
             'consumer concerns, doubts or considerations (fit, fabric, practicality, styling worries). '
             'One short English line each, generic (no brand names, no usernames, no forum references). '
             'Return ONLY a JSON array of strings.\n\n' + '\n'.join(posts)}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\[.*\]', txt, re.S)
         concerns = [str(x).strip() for x in (json.loads(m.group(0)) if m else []) if str(x).strip()][:limit]
         _BLOG_LAST['reddit'] = {'ts': datetime.datetime.utcnow().isoformat() + 'Z',
@@ -25998,9 +26241,9 @@ def _blog_products_fit_topic(store, topic, products):
         + '\n'.join(lines))
     try:
         client = _claude_client()
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=100,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=400,
                                       messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\[.*?\]', txt, re.S)
         if not m:
             return products
@@ -26027,17 +26270,23 @@ def _blog_qa_fix_loop(store, art, products, max_fixes=2):
 
 def _blog_slack(text, blocks=None):
     """Best-effort Slack ping for the blog engine (reuses the bug-report webhook).
-    No-op when unconfigured; never raises."""
+    No-op when unconfigured; never raises. True only when Slack said ok: a webhook
+    that was removed answers 404 "no_service", and that is not a sent message."""
     try:
         url = _slack_webhook_url()
         if not url:
-            return
+            return False
         payload = {'text': text}
         if blocks:
             payload['blocks'] = blocks
-        req.post(url, json=payload, timeout=10)
+        r = req.post(url, json=payload, timeout=10)
+        said = (r.text or '').strip().lower().replace(' ', '')
+        if r.status_code == 200 and (said == 'ok' or said.startswith('{"ok":true')):
+            return True
+        print(f"[blog] slack did not accept the message: HTTP {r.status_code} {said[:80]}")
     except Exception as e:
-        print(f"[blog] slack notify failed: {e}")
+        print(f"[blog] slack notify failed: {type(e).__name__}")
+    return False
 
 
 def _blog_slack_article(store, created, publish, qa_slim, topic):
@@ -27845,9 +28094,9 @@ def _light_option_llm(option_name, values, want_name):
             'Answer JSON only: {"name": {"nl": "...", "de": "...", "com": "..."}, '
             '"values": {"<original value>": {"nl": "...", "de": "...", "com": "..."}}}')
         client = _claude_client()
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=600,
+        msg = client.messages.create(model='claude-haiku-5-5', max_tokens=900,
                                      messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\{.*\}', txt, re.S)
         got = json.loads(m.group(0)) if m else {}
     except Exception as e:
@@ -29810,7 +30059,7 @@ def _light_ask_json(prompt, model, max_tokens, seconds=25, tries=2, system=None)
                 if system:
                     kw['system'] = system
                 msg = _claude_client().messages.create(**kw)
-                txt = (msg.content[0].text if msg.content else '') or ''
+                txt = _llm_text(msg)
                 m = re.search(r'\{.*\}', txt, re.S)
                 if not m:
                     raise ValueError('the model returned no JSON')
@@ -30020,7 +30269,7 @@ def api_lighting_understand():
     )
     note = ''
     try:
-        raw = _light_ask_json(prompt, 'claude-haiku-4-5-20251001', 900, seconds=25)
+        raw = _light_ask_json(prompt, 'claude-haiku-5-5', 1300, seconds=25)
     except Exception as e:
         raw = _light_brief_from_words(source_text, product_title, hints, product_type)
         if raw is None:
@@ -30371,7 +30620,7 @@ def _light_native_edit(out, store, lang_nl, lang_en, product_name, keywords):
     msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1400,
                                  system=_LIGHT_EDITOR_SYSTEM.get(store, _LIGHT_EDITOR_SYSTEM['nl']),
                                  messages=[{'role': 'user', 'content': prompt}])
-    txt = (msg.content[0].text if msg.content else '') or ''
+    txt = _llm_text(msg)
     m = re.search(r'\{.*\}', txt, re.S)
     if not m:
         raise ValueError('editor returned no JSON')
@@ -30589,7 +30838,7 @@ Antwoord uitsluitend als geldig JSON:
         client = _claude_client()
         msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1200, system=system_msg,
                                      messages=[{'role': 'user', 'content': p}])
-        txt = (msg.content[0].text if msg.content else '') or ''
+        txt = _llm_text(msg)
         m = re.search(r'\{.*\}', txt, re.S)
         return json.loads(m.group(0)) if m else {}
 
@@ -30614,13 +30863,17 @@ Antwoord uitsluitend als geldig JSON:
         return 3 * int(wrong) + int(bool(others_)) + int(bool(claims_))
 
     need = only_field if only_field in ('description', 'meta_description', 'm_title_specs') else 'description'
+    # Three calls in a row may take longer than the browser waits. When Claude is
+    # slow the extra rounds (second try, editor) are left out: the text comes first.
+    started = time.time()
+    in_time = lambda: time.time() - started < 120
 
     try:
         out = _ask(prompt)
         # Eén herkansing met de fout benoemd: de verkeerde taal (de DE-kaart in
         # het Nederlands) of een ander lamptype ('tafellamp' voor een stekkerlamp).
         wrong_lang, others, claims = _problems(out)
-        if wrong_lang or others or claims:
+        if (wrong_lang or others or claims) and in_time():
             fix = '\n\nCORRECTIE — je vorige antwoord was fout:'
             if claims:
                 fix += (f" je beweert '{', '.join(claims)}' terwijl de bron dat nergens zegt. "
@@ -30660,8 +30913,8 @@ Antwoord uitsluitend als geldig JSON:
     for k in ('description', 'meta_description', 'm_title_specs'):
         if isinstance(out.get(k), str):
             out[k] = _md_strip(out[k])
-    out['language_pass'] = {'applied': False, 'reason': 'skipped'}
-    if not data.get('skip_language_pass') and str(out.get('description') or '').strip():
+    out['language_pass'] = {'applied': False, 'reason': 'skipped' if in_time() else 'Claude is slow right now'}
+    if in_time() and not data.get('skip_language_pass') and str(out.get('description') or '').strip():
         try:
             edited, changes = _light_native_edit(out, store, lang_nl, lang_en, product_name, keywords)
             reason = _light_edit_rejected(out, edited, product_name, families, claim_source, store)
@@ -32514,9 +32767,11 @@ def _aq_xlsx_text(raw, max_rows=400, max_cols=60):
     return '\n'.join(out)
 
 
-def _aq_claude(content, *, system=None, max_tokens=3000, timeout=150):
+def _aq_claude(content, *, system=None, max_tokens=3000, timeout=None):
     """Messages API over plain HTTP (no SDK: the droplet pins an old anthropic
-    package, and a PDF 'document' block must pass through untouched)."""
+    package, and a PDF 'document' block must pass through untouched). Same rules as
+    the door: a time limit per try (two minutes at most) and one retry when Claude is
+    busy or silent. Moving on from a model that is gone is not a retry."""
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         raise RuntimeError('Anthropic API key missing on the server')
     wanted = {'model': _AQ_MODEL, 'max_tokens': max_tokens,
@@ -32525,30 +32780,29 @@ def _aq_claude(content, *, system=None, max_tokens=3000, timeout=150):
         wanted['system'] = system
     models = _llm_candidates(_AQ_MODEL)
     body = _llm_raw_body(models.pop(0), wanted)
-    last = ''
-    for attempt in range(4 + len(models)):
+    retries = _LLM_RETRIES
+    while True:
         try:
-            r = req.post('https://api.anthropic.com/v1/messages', json=body, timeout=timeout,
+            r = req.post('https://api.anthropic.com/v1/messages', json=body,
+                         timeout=timeout or min(120, _llm_seconds(body['max_tokens'])),
                          headers={'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01',
                                   'content-type': 'application/json'})
+            code, why = r.status_code, f'HTTP {r.status_code}'
         except Exception as e:
-            last = f'network: {type(e).__name__}'
-            time.sleep(2 * (attempt + 1))
-            continue
-        if r.status_code in (404, 400) and 'model' in (r.text or '').lower() and models:
-            if r.status_code == 404:
+            code, why = None, f'network: {type(e).__name__}'
+        if code == 200:
+            return _llm_text(r.json() or {})
+        if code in (404, 400) and 'model' in (r.text or '').lower() and models:
+            if code == 404:
                 _llm_note_gone(body['model'], models[0])
             body = _llm_raw_body(models.pop(0), wanted)
             continue
-        if r.status_code in (429, 500, 502, 503, 529):
-            last = f'HTTP {r.status_code}'
-            time.sleep(3 * (attempt + 1))
-            continue
-        if r.status_code != 200:
-            raise RuntimeError(f'Claude HTTP {r.status_code}: {(r.text or "")[:200]}')
-        d = r.json() or {}
-        return ''.join(b.get('text') or '' for b in d.get('content') or [] if b.get('type') == 'text')
-    raise RuntimeError(f'Claude is not answering right now ({last}) — try again in a minute')
+        if code is not None and code < 500 and code not in (408, 409, 429):
+            raise RuntimeError(f'Claude HTTP {code}: {(r.text or "")[:200]}')
+        if retries <= 0:
+            raise RuntimeError(f'Claude is not answering right now ({why}) — try again in a minute')
+        retries -= 1
+        time.sleep(3)
 
 
 def _aq_json(txt):

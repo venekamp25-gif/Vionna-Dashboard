@@ -10,6 +10,7 @@ import {
   fetchPageHtmlFromBrowser,
   fetchProductJsonFromBrowser,
 } from "./browserScrape";
+import type { ClaudeCheck } from "./claudeStatus";
 import type { BundleTier } from "./lightBundle";
 import type { ClaimReport } from "./lightClaims";
 import type {
@@ -387,7 +388,10 @@ export interface BackendStatus {
   dk: boolean;
   fr: boolean;
   fi: boolean;
+  /** There is a Claude key. Whether Claude answers is `claude` (see claudeStatus.ts). */
   anthropic: boolean;
+  /** What the daily check found; missing on a server from before v1.334. */
+  claude?: ClaudeCheck;
 }
 
 export interface ScrapedProduct {
@@ -701,6 +705,7 @@ export const api = {
       version: string;
       stores: Record<"dk" | "fr" | "fi", boolean>;
       anthropic: boolean;
+      claude_models?: ClaudeCheck;
       higgsfield_cli: boolean;
       /** Installed CLI version — "" when the binary is missing or silent. */
       higgsfield_cli_version?: string;
@@ -836,11 +841,13 @@ export const api = {
   /** Translate colour-variant names into a store's language. Dedicated (not folded
    *  into /api/generate) so the model returns them reliably. Response `colors` is
    *  always the same length + order as the request, falling back to the input value
-   *  for any colour it couldn't place. */
+   *  for any colour it couldn't place. Throws (with the reason) when Claude gave no
+   *  usable answer. */
   translateColors: (params: { store: "dk" | "fr" | "fi"; colors: string[] }) =>
     call<{ colors: string[]; error?: string }>("/api/translate_colors", {
       method: "POST",
       body: params,
+      authed: true,
     }),
 
   /** Auto keyword research (DataForSEO) per market, from the product. Derives

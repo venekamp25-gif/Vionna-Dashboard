@@ -192,7 +192,7 @@ def test_a_claude_that_hangs_does_not_hang_the_portal(api, monkeypatch):
     monkeypatch.setattr(server, '_claude_client', lambda *a, **k: Slow())
     try:
         with pytest.raises(TimeoutError):
-            server._light_ask_json('x', 'claude-haiku-4-5-20251001', 10, seconds=0.3)
+            server._light_ask_json('x', 'claude-haiku-5-5', 10, seconds=0.3)
     finally:
         stop.set()
 

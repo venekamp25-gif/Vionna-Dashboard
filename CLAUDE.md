@@ -341,7 +341,7 @@ The type is now decided ONCE at import (`POST /api/resolve_type`, gated;
 
 ---
 
-## 🤖 Claude models: one door (since v1.331.0)
+## 🤖 Claude models: one door (since v1.331.0, safety net finished in v1.334.0)
 
 30 Nov 2026 Anthropic switched off `claude-sonnet-4-5`. Ten call sites used it,
 so every product text for every store failed for two days, and nobody was told
@@ -354,14 +354,31 @@ so every product text for every store failed for two days, and nobody was told
 - A model that answers **404** is gone: the next model of `_LLM_CHAINS` answers
   the same request, and Slack hears about it once. Any other error (429, 529,
   timeout, 400) stays the caller's, exactly as before: busy is never "gone".
-- New model in the code? Add it to `_LLM_CHAINS`, and give every stand-in that
+- **Read every answer with `_llm_text(msg)`.** It takes the text blocks only (a
+  thinking block may come first) and raises `ClaudeNoText` on a refusal, a
+  cut-off (`max_tokens`) or an empty answer. Those used to look like a finished,
+  empty text. `test_every_answer_is_read_in_one_place` fails on `content[0]`.
+- **Time limit:** one try of a short answer gets 45 s, a long text more
+  (`_llm_seconds`), and there is ONE retry. Once a call of a web request waited
+  in vain, the next calls of that request get one try of half the time, so the
+  waiting never adds up. The blog engine is not a web request.
+- Small jobs run on `claude-haiku-5-5`. `claude-haiku-4-5` is past its date
+  (15 Oct 2026) and only stands in. Haiku 5.5 needs ~30% more tokens for the same
+  text (never cap below 150) and refuses `temperature`, `top_p` and `top_k`.
+- New model in the code? Add it to `_LLM_CHAINS`, and give every model that
   thinks by default its off-switch in `_LLM_THINKING_OFF`. The words differ per
   model (measured live): `disabled` for sonnet-5 / haiku-5-5 / opus-5,
   `between_tools` for sonnet-5-5 (which also refuses a forced tool).
   `claude-opus-5-5` cannot switch thinking off, so it cannot be a stand-in: the
   pinned SDK (0.40.0) crashes on a thinking block.
-- `_llm_watch_loop` asks `/v1/models` once a day and warns before a date in
-  `_LLM_NOT_BEFORE`. Could not check = `ok: null`, never a verdict.
+- `_llm_watch_loop` asks every model in `_LLM_CHAINS` one tiny REAL question a
+  day, so a broken key or an empty account shows too. `ok` is true, false or null.
+  429, timeout and 5xx are null: not known, never "gone". Not true? It asks again
+  every hour. It also warns before and after a date in `_LLM_NOT_BEFORE`.
+- The portal's Claude badge shows that answer (`/api/status` → `claude`, read by
+  `frontend/lib/claudeStatus.ts`). `anthropic: true` only means: there is a key.
+- A Slack warning counts as sent only after Slack says ok (`_blog_slack` is True).
+  Until then it waits in `llm_watch.json` (`_unsent`) for the next check.
 - See it: `/api/health` → `claude_models`; `/api/selftest?what=claude` makes two
   tiny real calls (cached 10 min) and says which model answered.
 - Switched off in another repo? Same model names live in `master-dashboard`,

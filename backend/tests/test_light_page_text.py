@@ -128,7 +128,7 @@ class _FakeClient:
     prompts = []
     systems = []
 
-    def __init__(self, api_key=None):
+    def __init__(self, api_key=None, **kw):
         self.messages = self
 
     def create(self, **kw):

@@ -83,7 +83,7 @@ def test_copy_prompt_carries_the_type_and_output_has_no_asterisks(monkeypatch):
             'meta_description': '**PLUGIFY** stekkerlamp', 'm_title_specs': 'Stekkerlamp *warm*'})})()]
 
     class _Client:
-        def __init__(self, api_key=None):
+        def __init__(self, api_key=None, **kw):
             self.messages = self
 
         def create(self, **kw):
