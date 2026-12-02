@@ -822,7 +822,7 @@ def _maybe_llm_verify(p: dict, text: str, domain: str, source: str) -> dict:
         return res
     if llm["label"] == p["label"]:
         return _res(p["label"], p["lo"], p["hi"], source, "high")  # corroborated
-    son = _classify_via_llm(text, domain, model="claude-sonnet-4-5")
+    son = _classify_via_llm(text, domain, model="claude-sonnet-4-6")
     if son and son["label"] != "Onbekend":
         return _res(son["label"], son["lo"], son["hi"], "llm-sonnet", "high")
     return _res(p["label"], p["lo"], p["hi"], source, "low")

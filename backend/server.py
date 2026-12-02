@@ -2840,7 +2840,7 @@ def _ocr_chart_image(img_url):
         import anthropic
         client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
         msg = client.messages.create(
-            model='claude-sonnet-4-5', max_tokens=1200,
+            model='claude-sonnet-4-6', max_tokens=1200,
             messages=[{'role': 'user', 'content': [
                 {'type': 'image', 'source': {'type': 'base64', 'media_type': mime, 'data': b64}},
                 {'type': 'text', 'text':
@@ -12914,7 +12914,7 @@ Antwoord ALLEEN als geldig JSON:
             max_tokens = 200
 
         msg = client.messages.create(
-            model='claude-sonnet-4-5',
+            model='claude-sonnet-4-6',
             max_tokens=max_tokens,
             messages=[{'role': 'user', 'content': sub_prompt}]
         )
@@ -12962,7 +12962,7 @@ Antwoord uitsluitend als geldig JSON zonder extra tekst:
 
     client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
     msg = client.messages.create(
-        model='claude-sonnet-4-5',
+        model='claude-sonnet-4-6',
         max_tokens=1200,
         messages=[{'role': 'user', 'content': prompt}]
     )
@@ -12979,7 +12979,7 @@ Antwoord uitsluitend als geldig JSON zonder extra tekst:
                    f"({CAT_TO_PRODUCT_TYPE.get(wrong, wrong)}). Het product is: {type_word}. Schrijf alle "
                    f"velden opnieuw over dit type.")
             try:
-                msg2 = client.messages.create(model='claude-sonnet-4-5', max_tokens=1200,
+                msg2 = client.messages.create(model='claude-sonnet-4-6', max_tokens=1200,
                                               messages=[{'role': 'user', 'content': prompt + fix}])
                 m2 = re.search(r'\{.*\}', (msg2.content[0].text if msg2.content else '') or '', re.DOTALL)
                 out2 = json.loads(m2.group()) if m2 else {}
@@ -13035,7 +13035,7 @@ def translate_colors():
     try:
         client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
         msg = client.messages.create(
-            model='claude-sonnet-4-5',
+            model='claude-sonnet-4-6',
             max_tokens=700,
             messages=[{'role': 'user', 'content': prompt}],
         )
@@ -22200,7 +22200,7 @@ def generate_ad_copy():
             f'{{"primary_text": "...", "headline": "...", "description": "..."}}'
         )
         try:
-            msg = client.messages.create(model='claude-sonnet-4-5', max_tokens=700,
+            msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=700,
                                          messages=[{'role': 'user', 'content': prompt}])
             text = msg.content[0].text
             m = _re.search(r'\{.*\}', text, _re.DOTALL)
@@ -28496,7 +28496,7 @@ def _light_native_edit(out, store, lang_nl, lang_en, product_name, keywords):
     }
     prompt = prompts.get(store, prompts['nl']) + json.dumps(payload, ensure_ascii=False)
     client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
-    msg = client.messages.create(model='claude-sonnet-4-5', max_tokens=1400,
+    msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1400,
                                  system=_LIGHT_EDITOR_SYSTEM.get(store, _LIGHT_EDITOR_SYSTEM['nl']),
                                  messages=[{'role': 'user', 'content': prompt}])
     txt = (msg.content[0].text if msg.content else '') or ''
@@ -28721,7 +28721,7 @@ Antwoord uitsluitend als geldig JSON:
 
     def _ask(p):
         client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
-        msg = client.messages.create(model='claude-sonnet-4-5', max_tokens=1200, system=system_msg,
+        msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1200, system=system_msg,
                                      messages=[{'role': 'user', 'content': p}])
         txt = (msg.content[0].text if msg.content else '') or ''
         m = re.search(r'\{.*\}', txt, re.S)
@@ -29031,7 +29031,7 @@ AQ_HISTORY_PATH = os.path.join(_AQ_HERE, 'aq_history.jsonl')
 AQ_BACKUP_DIR = os.path.join(_AQ_HERE, 'aq_backups')
 AQ_LANGUAGE_EN = {'dk': 'Danish', 'fr': 'French', 'fi': 'Finnish'}
 _AQ_MODEL = 'claude-sonnet-4-6'
-_AQ_MODEL_FALLBACK = 'claude-sonnet-4-5'
+_AQ_MODEL_FALLBACK = 'claude-sonnet-5-5'   # another generation on purpose: a fallback on the same model is none
 _AQ_INDEX_TTL = 600                   # s — the search list; the family view always reads fresh
 _AQ_INDEX_PAGE = 250                  # measured: query cost 68 of 1000, 0.4 s per page
 _AQ_INDEX = {}
@@ -30346,6 +30346,7 @@ def _aq_claude(content, *, system=None, max_tokens=3000, timeout=150):
         if r.status_code in (404, 400) and 'model' in (r.text or '').lower() \
                 and body['model'] != _AQ_MODEL_FALLBACK:
             body['model'] = _AQ_MODEL_FALLBACK
+            body['thinking'] = {'type': 'between_tools'}   # this model thinks by default; that would eat max_tokens
             continue
         if r.status_code in (429, 500, 502, 503, 529):
             last = f'HTTP {r.status_code}'
