@@ -658,6 +658,18 @@ def _parse_label_string(s: str) -> dict:
 
 
 # ── LLM (idea 3: few-shot + model-selectable) ──
+# server.py puts its own door here (_claude_client): when a Claude model is
+# switched off, a stand-in answers. On its own this module talks directly.
+CLIENT_FACTORY = None
+
+
+def _client(api_key):
+    if CLIENT_FACTORY is not None:
+        return CLIENT_FACTORY(api_key)
+    import anthropic
+    return anthropic.Anthropic(api_key=api_key)
+
+
 def _classify_via_llm(text: str, domain: str, model: str = "claude-haiku-4-5") -> dict:
     """Ask Claude to extract total delivery days from messy policy text. -> dict or None."""
     api_key = os.environ.get("ANTHROPIC_API_KEY")
@@ -696,7 +708,7 @@ def _classify_via_llm(text: str, domain: str, model: str = "claude-haiku-4-5") -
         "X = min, Y = max whole days. Example: 'Dropshipper (7-14d)'."
     )
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        client = _client(api_key)
         msg = client.messages.create(
             model=model, max_tokens=60,
             messages=[{"role": "user", "content": prompt}],
@@ -756,7 +768,7 @@ def _classify_via_vision(domain: str) -> str:
         "or 'Onbekend'."
     )
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        client = _client(api_key)
         msg = client.messages.create(
             model="claude-haiku-4-5", max_tokens=60,
             messages=[{"role": "user", "content": [
@@ -792,7 +804,7 @@ def _classify_via_ad_copy(ad_copy: str, store_name: str, product_title: str) -> 
         "Respond on ONE line. Example: 'Dropshipper (7-14d)' or 'Onbekend'."
     )
     try:
-        client = anthropic.Anthropic(api_key=api_key)
+        client = _client(api_key)
         msg = client.messages.create(model="claude-haiku-4-5", max_tokens=50,
                                      messages=[{"role": "user", "content": prompt}])
         reply = (msg.content[0].text or "").strip()
@@ -913,7 +925,7 @@ def _brand_llm_verdict(domain: str, evidence: list) -> tuple:
         return None, ""
     try:
         import anthropic, json as _json
-        client = anthropic.Anthropic(api_key=api_key)
+        client = _client(api_key)
         prompt = (
             "You are auditing a fashion webshop for a dropshipping business that must ONLY source from "
             "other dropshippers, never from real brands/boutiques (importing a real brand's products has "

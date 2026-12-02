@@ -75,6 +75,260 @@ def handle_error(e):
 
 ANTHROPIC_KEY  = os.getenv('ANTHROPIC_API_KEY')
 
+
+# ── Claude: one door for every call ───────────────────────────────────────────
+# venek, 2026-12-02: "import portaal TLS kan geen teksten genereren omdat het
+# model van claude geretired is". claude-sonnet-4-5 was switched off on 30 Nov
+# and took ten call sites with it, two days long, without anyone being told.
+#
+# Every call now goes through _claude_client(). When a model is gone (the API
+# answers 404) the next model of its chain answers instead, Slack hears about it
+# once, and _llm_watch_loop looks ahead every day. /api/health shows the state.
+#
+# Why each stand-in carries its own "thinking off" switch: the newer models think
+# by default. That eats max_tokens, and the pinned SDK (0.40.0) crashes on a
+# thinking block (AttributeError on '__discriminator__', measured 2026-12-02).
+# The models do not agree on the word for "off"; all of these were tried live.
+_LLM_CHAINS = {
+    'claude-sonnet-4-6': ('claude-sonnet-5', 'claude-sonnet-5-5', 'claude-opus-5'),
+    'claude-haiku-4-5': ('claude-haiku-5-5', 'claude-sonnet-4-6', 'claude-sonnet-5'),
+}
+_LLM_THINKING_OFF = {
+    'claude-sonnet-5': {'type': 'disabled'},
+    'claude-sonnet-5-5': {'type': 'between_tools'},
+    'claude-haiku-5-5': {'type': 'disabled'},
+    'claude-opus-5': {'type': 'disabled'},
+}
+_LLM_NO_FORCED_TOOL = frozenset({'claude-sonnet-5-5'})   # 400 on tool_choice tool/any
+# The date before which Anthropic promises NOT to switch a model off
+# (https://platform.claude.com/docs/en/about-claude/model-deprecations).
+_LLM_NOT_BEFORE = {
+    'claude-sonnet-4-6': '2027-02-17',
+    'claude-haiku-4-5': '2026-10-15',
+    'claude-sonnet-5': '2027-06-30',
+    'claude-sonnet-5-5': '2027-09-28',
+    'claude-haiku-5-5': '2027-10-07',
+}
+_LLM_TOKEN_HEADROOM = 1.4        # the newer tokenizer needs ~30% more for the same text
+_LLM_GONE_RETRY_S = 6 * 3600     # ask a missing model again after this long
+_LLM_GONE = {}                   # model -> time.time() of its last 404
+_LLM_STATE = {'ok': None, 'detail': 'not checked yet', 'checked': None, 'missing': [], 'soon': []}
+_LLM_LOCK = threading.Lock()
+LLM_WATCH_STATE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'llm_watch.json')
+
+
+def _llm_base(model):
+    """'claude-haiku-4-5-20251001' -> 'claude-haiku-4-5' (the undated name)."""
+    return re.sub(r'-20\d{6}$', '', str(model or ''))
+
+
+def _llm_candidates(model, forced_tool=False):
+    """The model itself, then its stand-ins. A model that answered 404 in the
+    last hours moves to the back instead of costing a dead call every time."""
+    chain = [model] + [m for m in _LLM_CHAINS.get(_llm_base(model), ()) if _llm_base(m) != _llm_base(model)]
+    if forced_tool:
+        chain = [m for m in chain if m not in _LLM_NO_FORCED_TOOL] or chain[:1]
+    now = time.time()
+    gone = {m for m in chain if now - _LLM_GONE.get(_llm_base(m), 0) < _LLM_GONE_RETRY_S}
+    return [m for m in chain if m not in gone] + [m for m in chain if m in gone]
+
+
+def _llm_alert(key, text, every_days=14):
+    """One Slack line per subject, not one per call and not one per restart."""
+    with _LLM_LOCK:
+        try:
+            with open(LLM_WATCH_STATE, encoding='utf-8') as f:
+                state = json.load(f)
+        except Exception:
+            state = {}
+        state = state if isinstance(state, dict) else {}
+        if time.time() - float(state.get(key) or 0) < every_days * 86400:
+            return False
+        state[key] = time.time()
+        try:
+            tmp = LLM_WATCH_STATE + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(state, f)
+            os.replace(tmp, LLM_WATCH_STATE)
+        except Exception as e:
+            print(f'[llm] state save failed: {e}')
+    _blog_slack(text)
+    return True
+
+
+def _llm_note_gone(model, stand_in):
+    """Remember that a model is gone, and tell venek once (Dutch, plain words)."""
+    _LLM_GONE[_llm_base(model)] = time.time()
+    print(f'[llm] {model} answered 404 — using {stand_in or "nothing: no stand-in left"}')
+    try:
+        _llm_alert(f'gone:{_llm_base(model)}:{"ok" if stand_in else "stuck"}',
+                   (f":warning: *Claude-model weg*: `{model}` bestaat niet meer. Het dashboard gebruikt nu vanzelf "
+                    f"`{stand_in}`, alles blijft werken. Vraag Claude om het model in de code te vervangen.")
+                   if stand_in else
+                   (f":rotating_light: *Claude-model weg*: `{model}` bestaat niet meer en er is geen vervanger over. "
+                    f"Teksten maken lukt nu niet. Vraag Claude om dit te fixen."),
+                   every_days=7)
+    except Exception as e:
+        print(f'[llm] alert failed: {e}')
+
+
+def _llm_adapt(model, kw):
+    """The same request, in the shape a stand-in accepts."""
+    out = dict(kw)
+    out['model'] = model
+    if out.get('max_tokens'):
+        out['max_tokens'] = int(out['max_tokens'] * _LLM_TOKEN_HEADROOM)
+    off = _LLM_THINKING_OFF.get(model)
+    if off:
+        out['extra_body'] = {**(out.get('extra_body') or {}), 'thinking': off}
+    return out
+
+
+def _llm_transient(e):
+    """Busy, rate-limited, network: says nothing about the model."""
+    code = getattr(e, 'status_code', None)
+    if code is not None:
+        return code in (408, 409, 429) or code >= 500
+    return type(e).__name__ in ('APIConnectionError', 'APITimeoutError')
+
+
+def _llm_raw_body(model, body):
+    """The JSON body for a raw HTTP call (no SDK, so no extra_body)."""
+    if model == body.get('model'):
+        return dict(body)
+    out = _llm_adapt(model, body)
+    out.update(out.pop('extra_body', None) or {})
+    return out
+
+
+class _ClaudeMessages:
+    def __init__(self, client):
+        self._client = client
+
+    def create(self, **kw):
+        """messages.create, with a way out. Only "this model does not exist"
+        (404) brings in a stand-in; every other error of the wanted model is the
+        caller's, exactly as before. A stand-in that cannot do THIS request makes
+        room for the next one; a busy one is reported as busy."""
+        want = kw.get('model')
+        choice = kw.get('tool_choice')
+        forced = isinstance(choice, dict) and choice.get('type') in ('tool', 'any')
+        first_err, saw_gone = None, False
+        for model in _llm_candidates(want, forced):
+            try:
+                msg = self._client.messages.create(**(kw if model == want else _llm_adapt(model, kw)))
+            except Exception as e:
+                gone = getattr(e, 'status_code', None) == 404
+                if not gone and (model == want or _llm_transient(e)):
+                    raise
+                if gone:
+                    _LLM_GONE[_llm_base(model)] = time.time()
+                    saw_gone = saw_gone or model == want
+                print(f'[llm] {model}: {type(e).__name__}: {str(e)[:120]}')
+                if first_err is None or model == want:
+                    first_err = e
+                continue
+            if model != want and saw_gone:
+                _llm_note_gone(want, model)
+            return msg
+        _llm_note_gone(want, None)
+        raise first_err
+
+
+class _ClaudeClient:
+    """What the SDK's own client was to the call sites: .messages.create."""
+
+    def __init__(self, inner):
+        self.messages = _ClaudeMessages(inner)
+
+
+def _claude_client(api_key=None):
+    import anthropic      # at call time: tests put a fake module/class in its place
+    return _ClaudeClient(anthropic.Anthropic(api_key=api_key or ANTHROPIC_KEY))
+
+
+try:
+    import shipping_check as _shipping_check
+    _shipping_check.CLIENT_FACTORY = _claude_client
+except Exception as _e:
+    print(f'[llm] shipping_check keeps its own client: {_e}')
+
+
+def _llm_models_available():
+    """The model ids this key can use, or None when we could not ask."""
+    r = req.get('https://api.anthropic.com/v1/models?limit=1000', timeout=20,
+                headers={'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01'})
+    if r.status_code != 200:
+        return None
+    return {m.get('id') for m in (r.json() or {}).get('data') or [] if m.get('id')}
+
+
+def _llm_check_once(today=None):
+    """Are the models we use still there, and for how long? Three outcomes:
+    ok True / False / None (could not check — never a verdict)."""
+    if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
+        res = {'ok': None, 'detail': 'no API key', 'missing': [], 'soon': []}
+    else:
+        try:
+            ids = _llm_models_available()
+        except Exception as e:
+            ids = None
+            print(f'[llm] model list failed: {type(e).__name__}')
+        if not ids:
+            res = {'ok': None, 'detail': 'could not read the model list', 'missing': [], 'soon': []}
+        else:
+            have = {_llm_base(i) for i in ids}
+            missing = sorted(m for m in _LLM_CHAINS if m not in have)
+            dead_ends = sorted(m for m in missing if not any(_llm_base(s) in have for s in _LLM_CHAINS[m]))
+            day = today or datetime.date.today()
+            soon = []
+            for m in sorted(_LLM_CHAINS):
+                nb = _LLM_NOT_BEFORE.get(m)
+                if m in have and nb and (datetime.date.fromisoformat(nb) - day).days <= 45:
+                    soon.append({'model': m, 'not_before': nb})
+            res = {'ok': not dead_ends, 'missing': missing, 'soon': soon,
+                   'detail': ('every model is available' if not missing else
+                              'a stand-in is used for: ' + ', '.join(missing) if not dead_ends else
+                              'no model left for: ' + ', '.join(dead_ends))}
+            for m in missing:
+                alive = next((s for s in _LLM_CHAINS[m] if _llm_base(s) in have), None)
+                _llm_note_gone(m, alive)
+            for s in soon:
+                _llm_alert(f"soon:{s['model']}",
+                           f":hourglass: *Claude-model binnenkort weg*: `{s['model']}` mag vanaf {s['not_before']} worden "
+                           f"uitgezet. Het dashboard schakelt dan vanzelf over. Wil je dat nu al rustig laten testen, "
+                           f"vraag het aan Claude.", every_days=365)
+    res['checked'] = datetime.datetime.utcnow().isoformat() + 'Z'
+    _LLM_STATE.update(res)
+    return res
+
+
+def _llm_watch_loop():
+    time.sleep(300)
+    while True:
+        try:
+            _llm_check_once()
+        except Exception as e:
+            print(f'[llm] watch error: {e}')
+        # Could not check (network, API hiccup)? Ask again within the hour.
+        time.sleep(24 * 3600 if _LLM_STATE.get('ok') is not None else 3600)
+
+
+def _llm_health():
+    """Outcome only, for /api/health: no key, no prompt, no cost."""
+    now = time.time()
+    return {'ok': _LLM_STATE['ok'], 'detail': _LLM_STATE['detail'], 'checked': _LLM_STATE['checked'],
+            'missing': list(_LLM_STATE['missing']), 'soon': list(_LLM_STATE['soon']),
+            'stand_in_used_for': sorted(m for m, t in _LLM_GONE.items() if now - t < 24 * 3600)}
+
+
+if os.getenv('LLM_WATCH') != '0' and os.getenv('DEV_LOCAL') != '1' and 'pytest' not in sys.modules:
+    try:
+        threading.Thread(target=_llm_watch_loop, daemon=True, name='llm-watch').start()
+    except Exception as _e:
+        print(f'[llm] could not start the model watch: {_e}')
+
+
 # Cross-platform Higgsfield CLI lookup (works on Windows + Linux droplet).
 IS_WINDOWS = platform.system() == 'Windows'
 
@@ -795,6 +1049,10 @@ def health():
         'version': ver,
         'stores': {k: (k in tokens) for k in ('dk', 'fr', 'fi')},
         'anthropic': bool(ANTHROPIC_KEY and ANTHROPIC_KEY != 'VOELINJEYHIER'),
+        # "A key is present" said nothing while every product text failed for two
+        # days (30 Nov 2026). This is what the daily model check found, plus any
+        # model a stand-in answered for in the last day.
+        'claude_models': _llm_health(),
         # "The binary is on disk" was the only thing this said, and during the
         # bug #42 outage it kept saying ✓ while every generate failed. The
         # version makes "our client is months behind the service" visible, and
@@ -2837,8 +3095,7 @@ def _ocr_chart_image(img_url):
         header_mime = (ir.headers.get('content-type') or '').split(';')[0].strip()
         mime = _sniff_image_mime(ir.content, header_mime if header_mime.startswith('image/') else 'image/png')
         b64 = base64.b64encode(ir.content).decode()
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(
             model='claude-sonnet-4-6', max_tokens=1200,
             messages=[{'role': 'user', 'content': [
@@ -5307,8 +5564,7 @@ def _classify_taxonomy_llm(title, description, image_url=None, category=None):
         return None
     has_image = bool(image_url and str(image_url).lower().startswith(('http://', 'https://')))
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
 
         def _ask(with_image):
             prompt = _taxonomy_prompt(title, description, category=category, has_image=with_image)
@@ -6091,7 +6347,6 @@ def _type_vision(image_urls):
     if not urls:
         raise RuntimeError('no photos')
     import base64
-    import anthropic
     blocks = []
     for u in urls:
         # the URLs come from the client: never fetch the droplet's own network
@@ -6121,7 +6376,7 @@ def _type_vision(image_urls):
         "blazer), shoes, swim, accessory (bag, jewellery, sunglasses, belt, scarf, hat).\n"
         'Answer ONLY with JSON: {"category": "<one category>", "item": "<short English name, e.g. wide-leg '
         'trousers>", "confidence": "high|medium|low", "evidence": "<one short sentence: what you see>"}')
-    client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+    client = _claude_client()
     msg = client.messages.create(model=_TYPE_VISION_MODEL, max_tokens=300,
                                  messages=[{'role': 'user', 'content': blocks + [{'type': 'text', 'text': prompt}]}])
     txt = (msg.content[0].text if msg.content else '') or ''
@@ -6446,8 +6701,7 @@ def _derive_seeds_llm(competitor_title, product_name, category, description, sto
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return {}
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         langs = ', '.join(f'{s}={DFS_LANG_NAME[s]}' for s in stores)
         shape = '{' + ','.join(f'"{s}":[..]' for s in stores) + '}'
         if _is_light_market(stores[0]):
@@ -6889,8 +7143,7 @@ def _dfs_clean_keywords_llm(keywords, store, max_tokens=2000, status=None):
         _dfs_clean_note(store, status, False, 'no Anthropic key')
         return keywords
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         kws = [k.get('keyword') for k in keywords if k.get('keyword')]
         # NICHE-AWARE. Running lighting keywords through the womenswear cleaner
         # returns an EMPTY list with no error — the single nastiest silent failure
@@ -6993,8 +7246,7 @@ def _niche_seeds_for_type(product_type, store):
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return [pt]
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         # No silent Danish fallback: an unmapped market used to get DANISH seeds
         # with no error at all. Every supported market is in DFS_LANG_NAME.
         lang = DFS_LANG_NAME.get(store)
@@ -7614,9 +7866,9 @@ _SELFTEST_TTL = 120     # same guard as _DFS_PROBE_CACHE: a live call costs cred
 # ?what=higgsfield renders a real image and costs a real one, so it is cached an
 # hour and serialised (below) — an ungated endpoint that spends money on every
 # hit is a denial-of-wallet hole, not a health check.
-_SELFTEST_TTL_BY_CHECK = {'higgsfield': 3600}
+_SELFTEST_TTL_BY_CHECK = {'higgsfield': 3600, 'claude': 600}
 _SELFTEST_LOCK = threading.Lock()
-_SELFTEST_CHECKS = ('keywords', 'scraper_proxy', 'higgsfield')
+_SELFTEST_CHECKS = ('keywords', 'scraper_proxy', 'higgsfield', 'claude')
 
 
 def _selftest_ttl(what):
@@ -7752,10 +8004,31 @@ def _selftest_higgsfield():
             'message': _HF_SELFTEST_MESSAGE.get(kind, _HF_SELFTEST_MESSAGE['unknown'])}
 
 
+def _selftest_claude():
+    """Does Claude answer, for both kinds of work we use it for? Two real calls
+    of a few tokens (about $0.0002 together), cached ten minutes and serialised.
+    Outcome only: which model answered, never any text."""
+    checks = {}
+    for job, model in (('writing', 'claude-sonnet-4-6'), ('reading', 'claude-haiku-4-5-20251001')):
+        try:
+            msg = _claude_client().messages.create(
+                model=model, max_tokens=12,
+                messages=[{'role': 'user', 'content': 'Reply with the single word OK.'}])
+            used = str(getattr(msg, 'model', '') or '')
+            checks[job] = {'ok': bool(msg.content and (msg.content[0].text or '').strip()),
+                           'model': used, 'stand_in': _llm_base(used) != _llm_base(model)}
+        except Exception as e:
+            checks[job] = {'ok': False, 'model': model, 'reason': type(e).__name__}
+    ok = all(c['ok'] for c in checks.values())
+    return {'ok': ok, 'checks': checks,
+            'message': ('Claude answers for writing and reading.' if ok else
+                        'Claude does not answer for: ' + ', '.join(k for k, c in checks.items() if not c['ok']))}
+
+
 @app.route('/api/selftest')
 def api_selftest():
     """Read-only "did it work?" checks, no session token needed.
-    ?what=keywords|scraper_proxy|higgsfield
+    ?what=keywords|scraper_proxy|higgsfield|claude
 
     Returns an OUTCOME only — never keyword text, never the proxy URL, never
     credentials, never raw CLI output. Cached briefly so a retry loop cannot
@@ -7771,7 +8044,7 @@ def api_selftest():
         out['from_cache'] = True
         out['cache_age_seconds'] = int(now - hit['ts'])
         return jsonify(out)
-    if what == 'higgsfield':
+    if what in ('higgsfield', 'claude'):
         # Serialised: without this, N parallel requests each start a generate
         # before the first one writes the cache — N credits for one answer.
         with _SELFTEST_LOCK:
@@ -7782,7 +8055,7 @@ def api_selftest():
                 out['from_cache'] = True
                 out['cache_age_seconds'] = int(now - hit['ts'])
                 return jsonify(out)
-            result = _selftest_higgsfield()
+            result = _selftest_higgsfield() if what == 'higgsfield' else _selftest_claude()
             _SELFTEST_CACHE[what] = {'ts': now, 'result': result}
         out = dict(result)
         out['from_cache'] = False
@@ -12761,7 +13034,6 @@ def generate():
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return jsonify({'error': 'Anthropic API key missing — set ANTHROPIC_API_KEY in environment variables'}), 400
 
-    import anthropic
     data          = request.json
     store         = data.get('store', 'dk')
     product_name  = data.get('product_name', '')
@@ -12852,7 +13124,7 @@ Liviah er en bluse, som er nem at tage på, og som føles behagelig hele dagen."
 
     # ── Single-field regeneration (per-field ↻ buttons) ──
     if only_field in ('description', 'meta_description', 'm_title_specs'):
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
 
         context_block = f"""Producttitel competitor: {product_title}
 Keywords (verwerk de relevantste): {', '.join(keywords[:12])}
@@ -12960,7 +13232,7 @@ Geef ook (dit zijn de velden die het zwaarst meetellen voor Google — verwerk h
 Antwoord uitsluitend als geldig JSON zonder extra tekst:
 {{"description": "...", "meta_description": "...", "m_title_specs": "..."}}"""
 
-    client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+    client = _claude_client()
     msg = client.messages.create(
         model='claude-sonnet-4-6',
         max_tokens=1200,
@@ -13014,7 +13286,6 @@ def translate_colors():
     """
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return jsonify({'error': 'Anthropic API key missing'}), 400
-    import anthropic
     data      = request.json or {}
     store     = data.get('store', 'dk')
     language  = STORE_LANGUAGE.get(store, 'Frans')
@@ -13033,7 +13304,7 @@ def translate_colors():
     )
     out = []
     try:
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(
             model='claude-sonnet-4-6',
             max_tokens=700,
@@ -13223,8 +13494,7 @@ def _llm_chart_labels(labels, store):
     todo = sorted({l for l in labels if l and (store, l.lower()) not in _CHART_LABEL_CACHE})
     if todo and ANTHROPIC_KEY and ANTHROPIC_KEY != 'VOELINJEYHIER':
         try:
-            import anthropic
-            client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+            client = _claude_client()
             lang = {'dk': 'Danish', 'fr': 'French', 'fi': 'Finnish'}.get(store, 'the store language')
             prompt = ('Translate these clothing size-chart labels into %s (common garment terms). '
                       'Keep units like "(cm)" and codes (S, M, XL, EU, FR) unchanged; if a label is '
@@ -16651,8 +16921,7 @@ def _niche_llm(domain, products, profile, hint=''):
     if not lines:
         return None, None
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(
             model='claude-haiku-4-5-20251001', max_tokens=120,
             messages=[{'role': 'user', 'content':
@@ -22169,7 +22438,6 @@ def generate_ad_copy():
     {dk:{primary_text,headline}, ...}. Falls back to the filled template on a translation error."""
     if not ANTHROPIC_KEY:
         return jsonify({'error': 'Anthropic API key missing'}), 400
-    import anthropic
     import re as _re
     data = request.json or {}
     stores = [str(s).lower() for s in (data.get('stores') or ['dk', 'fr', 'fi'])]
@@ -22178,7 +22446,7 @@ def generate_ad_copy():
     template = data.get('template') or META_AD_COPY_TEMPLATE_NL
     nl = (template.replace('{product}', product_name).replace('{productnaam}', product_name)
                   .replace('{url}', product_url).replace('{productpage link}', product_url))
-    client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+    client = _claude_client()
     out = {}
     for store in stores:
         language = STORE_LANGUAGE.get(store)
@@ -24009,8 +24277,7 @@ def _blog_learn(min_articles=4):
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return {'ok': False, 'reason': 'no anthropic key'}
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         prompt = (
             "You optimise an automated fashion blog. Below is per-article performance data "
             f"(optimising for: {BLOG_OPTIMIZE_FOR}). 'score' blends estimated organic traffic, "
@@ -24654,8 +24921,7 @@ def _blog_write(store, topic, products, avoid=None, faq_questions=None, concerns
     caps = (_blog_writer_budget(store, wc_target), BLOG_WRITER_MAX_TOKENS)
     data, whys, used_cap, msg = None, [], None, None
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
     except Exception as e:
         return {'error': f"API client error {type(e).__name__}: {str(e)[:160]}"}
     for cap in caps:
@@ -24955,8 +25221,7 @@ def _blog_edit(store, art, products=None, violations=None):
         "meta_description, excerpt, tags and body_html (the complete corrected HTML)."
     )
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         # forced tool call: the full HTML body no longer travels as a hand-escaped
         # JSON string (see BLOG_TOKENS_PER_WORD for the 29 Sep incident)
         data, why, _msg = _blog_llm_tool(client, prompt, BLOG_EDITED_TOOL, 16000)
@@ -25148,8 +25413,7 @@ def _blog_qa_gate(store, art):
         '"minor": ["small polish point"]}'
     )
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1500,
                                       messages=[{'role': 'user', 'content': prompt}])
         txt = (msg.content[0].text if msg.content else '') or ''
@@ -25315,8 +25579,7 @@ def _blog_serp_brief(store, topic):
         except Exception:
             continue
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=600,
                                       messages=[{'role': 'user', 'content':
             f'Search keyword: "{kw}". Below: the current Google top-10 (titles+descriptions) and the '
@@ -25435,8 +25698,7 @@ def _blog_reddit_concerns(store, topic, limit=5):
     if not kw or not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return []
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=40,
                                       messages=[{'role': 'user', 'content':
                                       f'Translate the MEANING of this fashion search topic into the short English '
@@ -25459,8 +25721,7 @@ def _blog_reddit_concerns(store, topic, limit=5):
                                 'ok': True, 'note': f'0 threads for {query!r}'}
         return []
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=350,
                                       messages=[{'role': 'user', 'content':
             f'These are fashion-forum threads about "{query}". Distill the {limit} most common REAL '
@@ -25679,8 +25940,7 @@ def _blog_products_fit_topic(store, topic, products):
         "For broad topics (plain 'dresses', 'shoes') most items of that exact kind fit.\n\n"
         + '\n'.join(lines))
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=100,
                                       messages=[{'role': 'user', 'content': prompt}])
         txt = (msg.content[0].text if msg.content else '') or ''
@@ -26339,8 +26599,7 @@ def _blog_refresh_one(store):
         body = re.sub(r'<script[^>]*>.*?</script>', '', art_now.get('body_html') or '', flags=re.S)
         lang = DFS_LANG_NAME.get(store, 'Danish')
         kws = ', '.join(f"\"{k.get('keyword')}\" (pos {k.get('position')})" for k in near)
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         data, why, _msg = _blog_llm_tool(client,
             f"You are updating an existing {lang} fashion-blog article that ranks positions 5-20 "
             f"for these searches: {kws}. Strengthen it so it can reach the top: add ONE new <h2> "
@@ -26539,8 +26798,7 @@ def _blog_maintain_one(store, hdrs=None):
 
         if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
             return 'no anthropic key'
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         data, why, _msg = _blog_llm_tool(client,
                 f"You are maintaining a PUBLISHED article on a {lang}-language womenswear shop blog "
                 f"(Vionna). Improve it on three axes without changing its subject or structure:\n"
@@ -27501,7 +27759,6 @@ def _light_option_llm(option_name, values, want_name):
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER' or not (values or want_name):
         return {}
     try:
-        import anthropic
         prompt = (
             'Translate the variant option of a lighting webshop product into the words a Dutch (nl), German (de) '
             'and English (com) lighting webshop uses on its product page. Colour, finish, material and glass words '
@@ -27512,7 +27769,7 @@ def _light_option_llm(option_name, values, want_name):
             f'Values: {json.dumps(values, ensure_ascii=False)}\n'
             'Answer JSON only: {"name": {"nl": "...", "de": "...", "com": "..."}, '
             '"values": {"<original value>": {"nl": "...", "de": "...", "com": "..."}}}')
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=600,
                                      messages=[{'role': 'user', 'content': prompt}])
         txt = (msg.content[0].text if msg.content else '') or ''
@@ -28561,8 +28818,7 @@ def api_lighting_understand():
         + f"\nTitle: {product_title}\nText:\n{source_text}\n"
     )
     try:
-        import anthropic
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=700,
                                      messages=[{'role': 'user', 'content': prompt}])
         txt = (msg.content[0].text if msg.content else '') or ''
@@ -28596,7 +28852,6 @@ _LIGHT_EDITOR_SYSTEM = {
 def _light_native_edit(out, store, lang_nl, lang_en, product_name, keywords):
     """One editor call: (edited_fields, changes). Raises on API failure (the
     caller keeps the first version)."""
-    import anthropic
     # Only the fields the writer produced (an only_field regeneration has one),
     # so the editor never invents the others.
     fields = [k for k in ('description', 'meta_description', 'm_title_specs') if str(out.get(k) or '').strip()]
@@ -28620,7 +28875,7 @@ def _light_native_edit(out, store, lang_nl, lang_en, product_name, keywords):
                 "Answer as JSON: {" + keys_json + ", \"changes\": [\"short: what → into what\"]} — 'changes' is empty if you changed nothing.\n\n"),
     }
     prompt = prompts.get(store, prompts['nl']) + json.dumps(payload, ensure_ascii=False)
-    client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+    client = _claude_client()
     msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1400,
                                  system=_LIGHT_EDITOR_SYSTEM.get(store, _LIGHT_EDITOR_SYSTEM['nl']),
                                  messages=[{'role': 'user', 'content': prompt}])
@@ -28680,7 +28935,6 @@ def api_lighting_generate():
     """
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return jsonify({'error': 'Anthropic API key missing'}), 400
-    import anthropic
 
     data          = request.json or {}
     store         = (data.get('store') or 'nl').strip()
@@ -28820,7 +29074,7 @@ Antwoord uitsluitend als geldig JSON:
     }.get(store, 'Je bent copywriter voor een verlichtingswebshop.')
 
     def _ask(p):
-        client = anthropic.Anthropic(api_key=ANTHROPIC_KEY)
+        client = _claude_client()
         msg = client.messages.create(model='claude-sonnet-4-6', max_tokens=1200, system=system_msg,
                                      messages=[{'role': 'user', 'content': p}])
         txt = (msg.content[0].text if msg.content else '') or ''
@@ -29130,8 +29384,7 @@ _AQ_HERE = os.path.dirname(os.path.abspath(__file__))
 AQ_HISTORY_PATH = os.path.join(_AQ_HERE, 'aq_history.jsonl')
 AQ_BACKUP_DIR = os.path.join(_AQ_HERE, 'aq_backups')
 AQ_LANGUAGE_EN = {'dk': 'Danish', 'fr': 'French', 'fi': 'Finnish'}
-_AQ_MODEL = 'claude-sonnet-4-6'
-_AQ_MODEL_FALLBACK = 'claude-sonnet-5-5'   # another generation on purpose: a fallback on the same model is none
+_AQ_MODEL = 'claude-sonnet-4-6'       # stand-ins: _LLM_CHAINS
 _AQ_INDEX_TTL = 600                   # s — the search list; the family view always reads fresh
 _AQ_INDEX_PAGE = 250                  # measured: query cost 68 of 1000, 0.4 s per page
 _AQ_INDEX = {}
@@ -30429,12 +30682,14 @@ def _aq_claude(content, *, system=None, max_tokens=3000, timeout=150):
     package, and a PDF 'document' block must pass through untouched)."""
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         raise RuntimeError('Anthropic API key missing on the server')
-    body = {'model': _AQ_MODEL, 'max_tokens': max_tokens,
-            'messages': [{'role': 'user', 'content': content}]}
+    wanted = {'model': _AQ_MODEL, 'max_tokens': max_tokens,
+              'messages': [{'role': 'user', 'content': content}]}
     if system:
-        body['system'] = system
+        wanted['system'] = system
+    models = _llm_candidates(_AQ_MODEL)
+    body = _llm_raw_body(models.pop(0), wanted)
     last = ''
-    for attempt in range(4):
+    for attempt in range(4 + len(models)):
         try:
             r = req.post('https://api.anthropic.com/v1/messages', json=body, timeout=timeout,
                          headers={'x-api-key': ANTHROPIC_KEY, 'anthropic-version': '2023-06-01',
@@ -30443,10 +30698,10 @@ def _aq_claude(content, *, system=None, max_tokens=3000, timeout=150):
             last = f'network: {type(e).__name__}'
             time.sleep(2 * (attempt + 1))
             continue
-        if r.status_code in (404, 400) and 'model' in (r.text or '').lower() \
-                and body['model'] != _AQ_MODEL_FALLBACK:
-            body['model'] = _AQ_MODEL_FALLBACK
-            body['thinking'] = {'type': 'between_tools'}   # this model thinks by default; that would eat max_tokens
+        if r.status_code in (404, 400) and 'model' in (r.text or '').lower() and models:
+            if r.status_code == 404:
+                _llm_note_gone(body['model'], models[0])
+            body = _llm_raw_body(models.pop(0), wanted)
             continue
         if r.status_code in (429, 500, 502, 503, 529):
             last = f'HTTP {r.status_code}'

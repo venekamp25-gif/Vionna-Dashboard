@@ -341,6 +341,34 @@ The type is now decided ONCE at import (`POST /api/resolve_type`, gated;
 
 ---
 
+## 🤖 Claude models: one door (since v1.331.0)
+
+30 Nov 2026 Anthropic switched off `claude-sonnet-4-5`. Ten call sites used it,
+so every product text for every store failed for two days, and nobody was told
+(hotfix v1.329).
+
+- EVERY Claude call goes through `_claude_client()` (top of server.py, right
+  after the key). Never write `anthropic.Anthropic(...)` at a call site:
+  `test_no_call_goes_around_the_door` fails. `shipping_check.py` gets the same
+  door through `CLIENT_FACTORY`; After Quotation (raw HTTP) uses the same chain.
+- A model that answers **404** is gone: the next model of `_LLM_CHAINS` answers
+  the same request, and Slack hears about it once. Any other error (429, 529,
+  timeout, 400) stays the caller's, exactly as before: busy is never "gone".
+- New model in the code? Add it to `_LLM_CHAINS`, and give every stand-in that
+  thinks by default its off-switch in `_LLM_THINKING_OFF`. The words differ per
+  model (measured live): `disabled` for sonnet-5 / haiku-5-5 / opus-5,
+  `between_tools` for sonnet-5-5 (which also refuses a forced tool).
+  `claude-opus-5-5` cannot switch thinking off, so it cannot be a stand-in: the
+  pinned SDK (0.40.0) crashes on a thinking block.
+- `_llm_watch_loop` asks `/v1/models` once a day and warns before a date in
+  `_LLM_NOT_BEFORE`. Could not check = `ok: null`, never a verdict.
+- See it: `/api/health` → `claude_models`; `/api/selftest?what=claude` makes two
+  tiny real calls (cached 10 min) and says which model answered.
+- Switched off in another repo? Same model names live in `master-dashboard`,
+  `winninghunter-scraper` and `gmc-compliance`.
+
+---
+
 ## 📰 Blog engine — reliability rules (v1.325.0)
 
 The scheduler posts Tue/Fri per store (`_blog_scheduler_loop`). Two silent
@@ -677,7 +705,7 @@ so the routine could fix a bug and then not be able to measure whether the fix
 worked. Bug #31 stayed open for exactly that reason while the code was already
 correct and the DataForSEO account healthy.
 
-`GET /api/selftest?what=keywords|scraper_proxy` — ungated, read-only, returns an
+`GET /api/selftest?what=keywords|scraper_proxy|higgsfield|claude` — ungated, read-only, returns an
 **outcome only**:
 
 ```

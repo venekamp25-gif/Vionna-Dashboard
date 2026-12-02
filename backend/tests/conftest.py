@@ -99,3 +99,14 @@ def _isolate_name_pool(tmp_path, monkeypatch):
     monkeypatch.setattr(server, 'NAME_POOL_STATE_PATH', str(tmp_path / 'name_pool_watch.json'))
     monkeypatch.setattr(server, '_NAME_POOL_LAST', {'at': 0.0, 'status': None, 'warned_free': None})
     monkeypatch.setattr(server, '_NAME_POOL_SYNC', {'at': 0.0, 'result': None})
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_state(tmp_path, monkeypatch):
+    """A test that plays "this Claude model is gone" must not leave that behind:
+    the next test would silently run on a stand-in, and llm_watch.json would land
+    in the repo."""
+    import server
+
+    monkeypatch.setattr(server, 'LLM_WATCH_STATE', str(tmp_path / 'llm_watch.json'))
+    monkeypatch.setattr(server, '_LLM_GONE', {})
