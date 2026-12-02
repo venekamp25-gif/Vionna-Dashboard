@@ -80,7 +80,7 @@ export function ManualPasteModal({ open, originalUrl, reason = "block", onClose,
   return (
     <div
       className="fixed inset-0 z-[70] bg-black/50 backdrop-blur-sm flex items-start justify-center pt-12 px-4 overflow-y-auto"
-      onClick={onClose}
+      onClick={submitting ? undefined : onClose}
     >
       <div
         className="w-full max-w-2xl bg-bg-elev border border-border rounded-2xl shadow-2xl mb-12"
@@ -101,7 +101,9 @@ export function ManualPasteModal({ open, originalUrl, reason = "block", onClose,
           <button
             type="button"
             onClick={onClose}
-            className="text-text-faint hover:text-text text-xl px-2 shrink-0"
+            disabled={submitting}
+            aria-label="Close"
+            className="text-text-faint hover:text-text disabled:opacity-40 text-xl px-2 shrink-0"
           >
             ✕
           </button>
