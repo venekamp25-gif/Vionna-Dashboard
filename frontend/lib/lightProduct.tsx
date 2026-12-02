@@ -68,8 +68,9 @@ export function LightProductProvider({ children }: { children: ReactNode }) {
   const [otherLamp, setOtherLamp] = useState(false);
   const stopped = useRef(false);
   const live = useRef(draft);
-  /** What another tab saved: shown here, never saved back. */
-  const fromOther = useRef<LightDraft | null>(null);
+  /** What another tab saved: shown here, never saved back. A set, because two saves can
+   *  arrive together: with only the newest one remembered, the older one was saved over it. */
+  const fromOther = useRef(new WeakSet<LightDraft>());
 
   const update = useCallback((change: (d: LightDraft) => LightDraft) => {
     live.current = change(live.current);
@@ -90,7 +91,7 @@ export function LightProductProvider({ children }: { children: ReactNode }) {
 
   // Only after loading: before that this would save an empty lamp over the real one.
   useEffect(() => {
-    if (!ready || stopped.current || draft === fromOther.current) return;
+    if (!ready || stopped.current || fromOther.current.has(draft)) return;
     try {
       localStorage.setItem(LIGHT_DRAFT_KEY, JSON.stringify(draft));
       setSaved(true);
@@ -116,7 +117,7 @@ export function LightProductProvider({ children }: { children: ReactNode }) {
         setOtherLamp(true);
         return;
       }
-      fromOther.current = next;
+      fromOther.current.add(next);
       update(() => next);
     };
     window.addEventListener("storage", other);
