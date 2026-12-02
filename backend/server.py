@@ -19974,7 +19974,10 @@ def _seo_page_title(name, colour, specs, limit=SEO_TITLE_LIMIT):
     # Bij 16 viel het producttype-zelfstandig naamwoord weg zodra de kleur lang
     # was ("Klassinen - Agathe Sininen Kukkakuvioinen"); liever een kleurwoord
     # minder dan het zoekwoord kwijt.
-    min_body = 20
+    # Nooit méér dan de zin zelf nodig heeft: met vast 20 verloor ook "Maxikjole"
+    # (9 tekens) de helft van zijn kleur, en kregen zusterproducten ('Romy
+    # valkoinen/musta' en 'Romy valkoinen/vaaleanpunainen') dezelfde titel.
+    min_body = min(20, len(specs))
     if len(tail) + len(sep) + min_body > limit and '/' in colour:
         colour = colour.split('/')[0].strip()      # eerste kleurcomponent
         tail = ' '.join(p for p in (name, colour) if p)
