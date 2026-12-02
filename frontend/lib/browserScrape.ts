@@ -100,6 +100,8 @@ export async function fetchPageHtmlFromBrowser(
       signal: ctrl?.signal,
     });
     if (!res.ok) return { ok: false, reason: `the shop answered your browser with HTTP ${res.status}`, url };
+    if (res.redirected && res.url && !/\/products\//.test(res.url))
+      return { ok: false, reason: "the shop sent your browser to another page", url };
     const html = await res.text();
     if (html.length > 3_000_000) return { ok: false, reason: "the page is too large to read", url };
     if (!/<(?:html|body|main)\b/i.test(html)) return { ok: false, reason: "the answer was not a web page", url };
@@ -110,6 +112,99 @@ export async function fetchPageHtmlFromBrowser(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** A page of a Shopify shop, not a bot check or a login page: "no bundle" may
+ *  only be said about a page that really was the shop's. */
+export function looksLikeShopifyPage(html: string): boolean {
+  return /Shopify\.shop\s*=|cdn\.shopify\.com|ShopifyAnalytics|shopify:\/\/apps\//i.test(html || "");
+}
+
+/** The bundle reader gets at most this many characters. */
+export const BUNDLE_SCRIPTS_MAX = 1_200_000;
+
+/** "This bundle app is on the page", with the short text the server looks for.
+ *  Same marks as _CB_APPS in backend/server.py. */
+const BUNDLE_MARKS: [RegExp, string][] = [
+  [/shopify:\/\/apps\/kaching-bundles\//i, "shopify://apps/kaching-bundles/"],
+  [/shopify:\/\/apps\/fast-bundle-upsell\/|FastBundleConf/i, "shopify://apps/fast-bundle-upsell/"],
+  [/widebundle\.com\/scripttag|wideBundle_targetProduct/i, "wideBundle_targetProduct"],
+  [/shopify:\/\/apps\/bundler-bundles-app\/|cdn-bundler\.nice-team\.net/i, "shopify://apps/bundler-bundles-app/"],
+  [/shopify:\/\/apps\/pumper-bundles\/|profit-pumper-bundles-/i, "shopify://apps/pumper-bundles/"],
+  [/id="bundle-volume-discounts"/i, 'id="bundle-volume-discounts"'],
+  [/foxkit-upsell-bundles-/i, "foxkit-upsell-bundles-"],
+  [/lb-upsell|shopify:\/\/apps\/selleasy/i, "shopify://apps/selleasy"],
+  [/rebolt[_-]?bundles/i, "rebolt-bundles"],
+  [/zoorix/i, "zoorix"],
+];
+
+/** Keys like storefrontAccessToken, X-Shopify-Storefront-Access-Token, apiKey:
+ *  in JSON, in JSON inside a string, HTML-escaped, or as plain JavaScript. */
+const SECRET_VALUE =
+  /((?:token|secret|api[_-]?key)[\w-]{0,40}(?:\\*["']|&quot;|&#34;|&#x22;)?\s*[:=]\s*(?:\\*["']|&quot;|&#34;|&#x22;))[^"'\\&<>]{1,600}/gi;
+
+/** The other shop's keys are not ours to send anywhere. The value goes, the rest
+ *  stays readable. */
+function withoutSecrets(text: string): string {
+  return text.replace(SECRET_VALUE, "$1").replace(/\bshp(?:at|ss|ca|pa|ua)_[A-Za-z0-9]+/g, "");
+}
+
+/**
+ * The parts of a competitor's page that say what their bundle is, so the server
+ * does not need the whole page (our server often gets a 429 where this browser
+ * reads it). Never a key of the other shop. An empty list means: read, and there
+ * is nothing about a bundle on it.
+ *
+ * A part that does not fit is replaced by a stub the server cannot read: then it
+ * says "cannot be read" instead of "no bundle".
+ */
+export function bundleScripts(html: string): string[] {
+  const page = html || "";
+  const deals: { attrs: string; body: string }[] = [];
+  const config: string[] = [];
+  const products: { main: boolean; tag: string; attrs: string }[] = [];
+  const offers: { tag: string; stub: string }[] = [];
+  const extra: string[] = [];
+  for (const m of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
+    const [tag, attrs, body] = m;
+    if (/\bkaching-bundles-deal-block-settings\b/.test(attrs)) deals.push({ attrs, body });
+    else if (/\bid="kaching-bundles-config"/.test(attrs)) config.push(tag);
+    else if (/\bkaching-bundles-product\b/.test(attrs))
+      products.push({ main: /data-main="true"/.test(attrs), tag, attrs });
+    else if (body.includes("FastBundleVolumeOffers")) offers.push({ tag, stub: "window.FastBundleVolumeOffers=" });
+    else if (body.includes("_RSI_COD_FORM_QUANTIY_OFFERS"))
+      offers.push({ tag, stub: "_RSI_COD_FORM_QUANTIY_OFFERS = null" });
+    else if (body.includes("window.FastBundleConf")) extra.push(tag);
+  }
+
+  const idOf = (attrs: string) => /data-product-id="([^"]*)"/.exec(attrs)?.[1] ?? "";
+  const mainTag = products.find((p) => p.main);
+  const mine = mainTag ? idOf(mainTag.attrs) : (/"productId"\s*:\s*"?(\d+)/.exec(config.join(" "))?.[1] ?? "");
+  // This lamp's own deal first: a page can carry the deals of twenty other lamps.
+  const rank = (attrs: string) => (!mine || idOf(attrs) === mine ? 0 : idOf(attrs) ? 2 : 1);
+  deals.sort((a, b) => rank(a.attrs) - rank(b.attrs));
+  products.sort((a, b) => Number(b.main) - Number(a.main));
+
+  const out: string[] = [];
+  const stubs: string[] = [];
+  const marks = BUNDLE_MARKS.filter(([re]) => re.test(page)).map(([, text]) => text);
+  const shop = /Shopify\.shop\s*=\s*"([a-z0-9-]+\.myshopify\.com)"/i.exec(page)?.[1];
+  let left = BUNDLE_SCRIPTS_MAX - 2_000; // room for the marks and the stubs
+  const add = (part: string, stub: string) => {
+    const text = withoutSecrets(part);
+    if (text.length <= left) {
+      left -= text.length;
+      out.push(text);
+    } else if (stub && !stubs.includes(stub)) stubs.push(stub);
+  };
+  const unreadableDeal = '<script class="kaching-bundles-deal-block-settings">{</script>';
+  for (const c of config) add(c, "");
+  for (const p of products.filter((x) => x.main)) add(p.tag, "");
+  for (const x of deals) add(`<script${x.attrs}>${x.body}</script>`, rank(x.attrs) === 2 ? "" : unreadableDeal);
+  for (const o of offers) add(o.tag, o.stub);
+  for (const p of products.filter((x) => !x.main)) add(p.tag, "");
+  for (const e of extra) add(e, "");
+  return [...out, ...marks, ...(shop ? [`Shopify.shop = "${shop}"`] : []), ...stubs];
 }
 
 /**

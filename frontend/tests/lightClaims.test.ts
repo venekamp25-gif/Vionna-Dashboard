@@ -68,3 +68,33 @@ test("the draft's own flags make the same report (old drafts without the new fie
     nl: { unverified: ["w30"], conflicting: [], where: undefined },
   });
 });
+
+// ── the other shop's own names in our text ───────────────────────────────────
+
+const WITH_NAMES = {
+  nl: { unverified: ["w30"], conflicting: ["dimbaar"], names: ["Aoraglow"] },
+  de: { unverified: [], conflicting: [], names: ["Aoraglow", "Olva Nordic"] },
+};
+
+test("a name of the other shop is one line, with the stores it stands in", () => {
+  const items = claimItems(WITH_NAMES);
+  assert.deepEqual(items.map((i) => i.key), ["x:dimbaar", "n:aoraglow", "n:olva nordic", "w30"]);
+  assert.equal(items[1].label, "the other shop's name: Aoraglow");
+  assert.deepEqual(items[1].stores, ["nl", "de"]);
+  assert.equal(items[1].otherShop, true);
+  assert.equal(items[1].conflict, false);
+  assert.equal(items[0].otherShop, false);
+});
+
+test("a checked name stays checked, in any spelling, and is not a spec", () => {
+  assert.deepEqual(openClaims(WITH_NAMES, ["x:dimbaar", "w30", "n:aoraglow"]).map((i) => i.key), ["n:olva nordic"]);
+  assert.deepEqual(openClaims({ nl: { unverified: [], conflicting: [], names: ["AORAGLOW"] } }, ["n:aoraglow"]), []);
+  // A server that sends no names, or null, changes nothing.
+  assert.deepEqual(claimItems({ nl: { unverified: [], conflicting: [], names: undefined } }), []);
+});
+
+test("the draft's names make it into the report, also without any spec", () => {
+  assert.deepEqual(draftClaimReport(["nl", "de"], { nl: { sourceNameHits: ["Aoraglow"] }, de: { sourceNameHits: [] } }), {
+    nl: { unverified: [], conflicting: [], where: undefined, names: ["Aoraglow"] },
+  });
+});

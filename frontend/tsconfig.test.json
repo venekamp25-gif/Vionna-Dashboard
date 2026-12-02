@@ -28,6 +28,11 @@
     "lib/competitorSizes.ts",
     "lib/typeCheck.ts",
     "lib/lightClaims.ts",
+    "lib/lightBundle.ts",
+    "lib/lightQuantity.ts",
+    "lib/lightNames.ts",
+    "lib/lightImport.ts",
+    "lib/lightDraft.ts",
     "tests/**/*.ts"
   ]
 }

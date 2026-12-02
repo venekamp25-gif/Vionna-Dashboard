@@ -15,6 +15,8 @@ export interface ClaimFinding {
   conflicting: string[];
   /** The words each claim stands in. */
   where?: Record<string, string>;
+  /** The other shop's own names that stand in our copy. */
+  names?: string[];
 }
 
 export type ClaimReport = Record<string, ClaimFinding>;
@@ -26,6 +28,8 @@ export interface ClaimItem {
   key: string;
   label: string;
   conflict: boolean;
+  /** Not a spec: a name of the other shop in our own text. */
+  otherShop: boolean;
   stores: string[];
   where: string;
 }
@@ -77,27 +81,38 @@ export function claimLabel(code: string): string {
   return /^[a-z]{1,2}\d+$/i.test(code) ? `${code.toUpperCase()} fitting` : code;
 }
 
-/** One line per claim (not per store), contradictions first. */
+/** One line per claim (not per store): contradictions first, then names of the
+ *  other shop, then the rest. */
 export function claimItems(report: ClaimReport | null | undefined): ClaimItem[] {
   const items = new Map<string, ClaimItem>();
-  const add = (store: string, code: string, conflict: boolean, where: string) => {
-    const key = conflict ? `x:${code}` : code;
-    const have = items.get(key);
+  const add = (store: string, item: Omit<ClaimItem, "stores">) => {
+    const have = items.get(item.key);
     if (have) {
       if (!have.stores.includes(store)) have.stores.push(store);
-      if (!have.where) have.where = where;
+      if (!have.where) have.where = item.where;
     } else {
-      items.set(key, { key, label: claimLabel(code), conflict, stores: [store], where });
+      items.set(item.key, { ...item, stores: [store] });
     }
   };
   for (const [store, f] of Object.entries(report ?? {})) {
-    for (const c of f?.conflicting ?? []) add(store, c, true, f.where?.[c] ?? "");
+    for (const c of f?.conflicting ?? [])
+      add(store, { key: `x:${c}`, label: claimLabel(c), conflict: true, otherShop: false, where: f.where?.[c] ?? "" });
     for (const c of f?.unverified ?? []) {
       // A contradiction is the stronger finding; one line is enough.
-      if (!(f.conflicting ?? []).includes(c)) add(store, c, false, f.where?.[c] ?? "");
+      if (!(f.conflicting ?? []).includes(c))
+        add(store, { key: c, label: claimLabel(c), conflict: false, otherShop: false, where: f.where?.[c] ?? "" });
     }
+    for (const n of f?.names ?? [])
+      add(store, {
+        key: `n:${n.toLowerCase()}`,
+        label: `the other shop's name: ${n}`,
+        conflict: false,
+        otherShop: true,
+        where: f.where?.[n] ?? "",
+      });
   }
-  return [...items.values()].sort((a, b) => Number(b.conflict) - Number(a.conflict));
+  const rank = (i: ClaimItem) => (i.conflict ? 0 : i.otherShop ? 1 : 2);
+  return [...items.values()].sort((a, b) => rank(a) - rank(b));
 }
 
 /** The lines the operator has not ticked as checked yet. */
@@ -109,14 +124,25 @@ export function openClaims(report: ClaimReport | null | undefined, checked: stri
 /** The report as it stands in the draft (per store's own flags). */
 export function draftClaimReport(
   stores: string[],
-  content: Record<string, { unverifiedClaims?: string[]; conflictingClaims?: string[]; claimWhere?: Record<string, string> } | undefined>
+  content: Record<
+    string,
+    | {
+        unverifiedClaims?: string[];
+        conflictingClaims?: string[];
+        claimWhere?: Record<string, string>;
+        sourceNameHits?: string[];
+      }
+    | undefined
+  >
 ): ClaimReport {
   const out: ClaimReport = {};
   for (const s of stores) {
     const c = content[s];
     const unverified = c?.unverifiedClaims ?? [];
     const conflicting = c?.conflictingClaims ?? [];
-    if (unverified.length || conflicting.length) out[s] = { unverified, conflicting, where: c?.claimWhere };
+    const names = c?.sourceNameHits ?? [];
+    if (unverified.length || conflicting.length || names.length)
+      out[s] = { unverified, conflicting, where: c?.claimWhere, ...(names.length ? { names } : {}) };
   }
   return out;
 }

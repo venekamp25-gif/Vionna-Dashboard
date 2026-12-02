@@ -10,7 +10,20 @@ import {
   fetchPageHtmlFromBrowser,
   fetchProductJsonFromBrowser,
 } from "./browserScrape";
+import type { BundleTier } from "./lightBundle";
 import type { ClaimReport } from "./lightClaims";
+import type {
+  LightBrief,
+  LightBundleRead,
+  LightNameIdea,
+  LightPageName,
+  LightPublishResult,
+  LightStoreKey,
+  LightTypes,
+  ServerContent,
+} from "./lightDraft";
+import type { LightHints } from "./lightImport";
+import type { NameStoreStatus } from "./lightNames";
 import type { SsStoreSummary, SsByAction } from "./spyShield";
 import type { TypeCheck } from "./typeCheck";
 
@@ -379,7 +392,9 @@ export interface BackendStatus {
 
 export interface ScrapedProduct {
   product?: {
+    id?: number;
     title?: string;
+    vendor?: string;
     handle?: string;
     /** Competitor's own description HTML (from the Shopify .json). Source of truth
      *  for fabric claims: fabric keywords are only offered/used when the competitor
@@ -1784,7 +1799,7 @@ export const plansApi = {
 // its copy rules are inverted (colour keywords are wanted, specs are guarded).
 // ─────────────────────────────────────────────────────────────────────────────
 
-export type LightStore = "nl" | "de" | "com";
+export type LightStore = LightStoreKey;
 
 export const LIGHT_STORE_CONFIG: Record<LightStore, { label: string; language: string; flag: string }> = {
   nl: { label: "Netherlands", language: "Dutch", flag: "🇳🇱" },
@@ -1842,6 +1857,8 @@ export interface LightGenerateResponse {
   claim_where?: Record<string, string>;
   /** Spec claims the source itself states — these are safe to use. */
   source_specs?: string[];
+  /** The other shop's own names that stand in this text. */
+  source_name_hits?: string[];
   /** Ticked keywords about a DIFFERENT lamp type than `product_type` — left out
    *  of the copy ("hanglamp" for a stekkerlamp). */
   type_dropped?: string[];
@@ -1856,36 +1873,66 @@ export interface LightGenerateResponse {
   error?: string;
 }
 
-/** The import-time product understanding (see LightBrief in lightProduct.tsx). */
-export interface LightUnderstandResponse {
-  ok?: boolean;
-  family?: string;
-  family_source?: string;
-  type?: { nl: string; de: string; com: string };
-  type_model?: { nl: string; de: string; com: string };
-  type_operator?: string;
-  what?: string;
-  placement?: string;
-  power?: string;
-  features?: string[];
-  search_terms?: Partial<Record<LightStore, string[]>>;
-  terms_dropped?: string[];
+/** The import-time product understanding (see LightBrief in lightDraft.ts). */
+export type LightUnderstandResponse = Partial<LightBrief> & { ok?: boolean; error?: string };
+
+export type { LightPublishResult };
+
+/** Everything publish and its check take (publishBody in lightDraft.ts). */
+export interface LightPublishParams {
+  stores: LightStore[];
+  product_name: string;
+  product_names?: Partial<LightTypes>;
+  product_type?: string;
+  product_types?: Partial<LightTypes>;
+  source_url?: string;
+  /** The variant axis as the product really has it: Kleur / Color / Design / light colour. */
+  option_name?: string;
+  option_values?: string[];
+  /** The option in each market's own words, as shown/edited at import.
+   *  The server translates any market this does not cover. */
+  option_i18n?: Partial<Record<LightStore, { name: string; values: Record<string, string> }>>;
+  price: string;
+  compare_at_price?: string;
+  images?: string[];
+  images_by_value?: Record<string, string[]>;
+  content: ServerContent;
+  /** Competitor's own text — the server re-checks the ACTUAL copy against it,
+   *  because the generate-time check says nothing about text edited afterwards. */
+  source_text?: string;
+  product_title?: string;
+  /** The import-time understanding: the same one the copy was written from. */
+  brief?: LightUnderstandResponse | null;
+  tags?: string[];
+  /** The bundle the operator picked. null = none. */
+  bundle?: { source: "own" | "competitor"; tiers: BundleTier[] } | null;
+  activate?: boolean;
+}
+
+/** A lamp name another lamp already has, per store. */
+export type LightNamesTaken = Partial<Record<LightStore, { name: string; status: string; admin_url: string }>>;
+
+export interface LightPublishCheck {
+  success: boolean;
+  check?: boolean;
+  claim_report?: ClaimReport;
+  /** '' = nothing to ask about the variants. */
+  option_ack?: string;
+  name_taken?: LightNamesTaken;
+  stores?: Partial<
+    Record<LightStore, { name: string; handle: string; state: "new" | "retry" | "taken" | "unknown"; error?: string }>
+  >;
+  bundle_problem?: string;
+  /** Lamps made from this same page earlier. */
+  published_before?: { store: LightStore; name: string; date: string; admin_url: string; product_id?: number }[];
   error?: string;
 }
 
-export interface LightPublishResult {
-  product_id?: number;
-  handle?: string;
-  admin_url?: string;
-  images?: number;
-  variants?: number;
-  activated?: boolean;
-  reused?: boolean;
-  status?: string;
-  /** Sales channels the product is now on (Online Store, Shop, Google & YouTube…). */
-  channels?: string[];
-  metafield_errors?: string[];
-  error?: string;
+/** The server does not know this address: it is still the old version (an update
+ *  is on its way), so nothing was done. */
+export function isMissingRoute(e: unknown): boolean {
+  const msg = e instanceof Error ? e.message : String(e);
+  return /→ 404:|404 Not Found|requested URL was not found/i.test(msg);
 }
 
 export const lightingApi = {
@@ -1894,27 +1941,6 @@ export const lightingApi = {
    *  alone only means a value is present. */
   status: (probe = false) =>
     call<LightStatusResponse>(`/api/lighting/status${probe ? "?probe=1" : ""}`),
-
-  /** Collections on a lighting store — populates the bundle picker at publish. */
-  bundleCollections: (store: LightStore) =>
-    call<{ store?: string; collections: { title: string; handle: string; products: number }[]; error?: string }>(
-      `/api/lighting/bundle_collections?store=${store}`,
-      { authed: true }
-    ),
-
-  /** Read the COMPETITOR's bundle from their product page and suggest which of
-   *  your own bundle collections matches. Kaching exposes its deal config in the
-   *  page, so a competitor on the same app is fully readable; on another app we
-   *  say what we saw and make no suggestion rather than guessing. */
-  bundleSuggest: (url: string, store: LightStore) =>
-    call<{
-      detected: { qty: number; discount: number; type: string }[];
-      detected_app: string | null;
-      readable: boolean;
-      summary: string;
-      suggestion: { handle: string; title: string; score: number; why: string[] } | null;
-      error?: string;
-    }>(`/api/lighting/bundle_suggest?url=${encodeURIComponent(url)}&store=${store}`, { authed: true }),
 
   /** Save The Light Supplier's Shopify credentials on the server (gated).
    *  The values go straight to your own droplet over HTTPS and are never stored
@@ -1940,9 +1966,9 @@ export const lightingApi = {
 
   /** Per store: can the app open sales channels (read/write_publications)?
    *  ok=null means it could not be checked — not a "no". */
-  channelCheck: () =>
+  channelCheck: (fresh = false) =>
     call<{ stores: Partial<Record<LightStore, { ok: boolean | null; missing: string[]; detail: string }>>; error?: string }>(
-      "/api/lighting/channel_check",
+      `/api/lighting/channel_check${fresh ? "?fresh=1" : ""}`,
       { authed: true }
     ),
 
@@ -1957,8 +1983,68 @@ export const lightingApi = {
 
   /** Read the competitor's title + description and say what the product IS
    *  (type per market, power, placement, features, search terms). One LLM call. */
-  understand: (params: { source_text: string; product_title: string; product_type?: string }) =>
-    call<LightUnderstandResponse>("/api/lighting/understand", { method: "POST", body: params, authed: true }),
+  understand: (params: {
+    source_text: string;
+    product_title: string;
+    /** Only a word the operator typed: it overrules what Claude reads. */
+    product_type?: string;
+    hints?: LightHints;
+  }) => call<LightUnderstandResponse>("/api/lighting/understand", { method: "POST", body: params, authed: true }),
+
+  /** The operator typed a lamp word: the same lamp in the other two languages
+   *  (a word table, no Claude call). */
+  typeWords: (word: string, store: LightStore) =>
+    call<{ known: boolean; types?: LightTypes; family?: string; power?: string }>("/api/lighting/type_words", {
+      method: "POST",
+      // The field it was typed in says the language: "Outdoor wandlamp" is Dutch.
+      body: { word, store },
+      authed: true,
+    }),
+
+  /** Name ideas. `prefix` left out = the rule decides; '' = no prefix. A null
+   *  prefix in the answer: the operator picks one first. `exclude` = words. */
+  names: (params: {
+    product_title: string;
+    source_text: string;
+    brief: LightUnderstandResponse | null;
+    /** The words in the type fields: a typed word decides the prefix. */
+    product_types?: Partial<LightTypes>;
+    hints?: LightHints;
+    prefix?: string;
+    exclude?: string[];
+  }) =>
+    call<{
+      prefix?: string | null;
+      prefix_why?: string;
+      rule_prefix?: string | null;
+      prefixes?: string[];
+      prefix_per_store?: Partial<LightTypes>;
+      names?: LightNameIdea[];
+      page_name?: LightPageName | null;
+      rejected?: Record<string, string>;
+      /** Store → why it could not be read. */
+      unreadable?: Record<string, string>;
+      error?: string;
+    }>("/api/lighting/names", { method: "POST", body: params, authed: true }),
+
+  /** Is this lamp name free? `fresh` reads the stores again. */
+  nameCheck: (params: { name: string; names?: Partial<LightTypes>; fresh?: boolean }) =>
+    call<{
+      stores?: Partial<Record<LightStore, NameStoreStatus>>;
+      unreadable?: Record<string, string>;
+      error?: string;
+    }>("/api/lighting/name_check", { method: "POST", body: params, authed: true }),
+
+  /** The competitor's bundle. `scripts`: the parts of the page this browser read
+   *  (an empty list = read, nothing there); left out = the server tries itself. */
+  bundleRead: (params: {
+    url: string;
+    scripts?: string[];
+    unit?: number | null;
+    product_id?: number | null;
+    browser_note?: string;
+  }) =>
+    call<LightBundleRead & { error?: string }>("/api/lighting/bundle_read", { method: "POST", body: params, authed: true }),
 
   generate: (params: {
     store: LightStore;
@@ -1967,6 +2053,8 @@ export const lightingApi = {
     /** The lamp TYPE the operator typed ("Stekkerlamp"). Anchors the copy and
      *  filters ticked keywords about another type; `type_dropped` reports them. */
     product_type?: string;
+    /** The type per store, as it stands in the type fields. */
+    product_types?: Partial<LightTypes>;
     /** The import-time understanding — goes into the prompt so the writer
      *  knows what the product is, in which language and of which type. */
     brief?: LightUnderstandResponse | null;
@@ -1976,53 +2064,41 @@ export const lightingApi = {
     only_field?: "description" | "meta_description" | "m_title_specs";
   }) => call<LightGenerateResponse>("/api/lighting/generate", { method: "POST", body: params, authed: true }),
 
-  publish: (params: {
-    stores: LightStore[];
-    product_name: string;
-    product_type?: string;
-    source_url?: string;
-    /** The variant axis as the product really has it: Kleur / Color / Design / light colour. */
-    option_name?: string;
-    option_values?: string[];
-    /** The option in each market's own words, as shown/edited at import.
-     *  The server translates any market this does not cover. */
-    option_i18n?: Partial<Record<LightStore, { name: string; values: Record<string, string> }>>;
-    price: string;
-    compare_at_price?: string;
-    images?: string[];
-    images_by_value?: Record<string, string[]>;
-    content: Partial<Record<LightStore, { description: string; meta_description: string; m_title_specs: string }>>;
-    /** Competitor's own text — the server re-checks the ACTUAL copy against it,
-     *  because the generate-time check says nothing about text edited afterwards. */
-    source_text?: string;
-    product_title?: string;
-    /** The import-time understanding: the same one the copy was written from. */
-    brief?: LightUnderstandResponse | null;
-    /** Publish despite unverified spec claims (warn-never-block; logged). */
-    ack_claims?: boolean;
-    tags?: string[];
-    /** Puts the product on the Kaching template so the bundle block renders. */
-    kaching?: boolean;
-    bundle_collection?: string;
-    activate?: boolean;
-  }) =>
+  /** Everything there is to ask before publishing. Writes nothing. */
+  publishCheck: (params: LightPublishParams) =>
+    call<LightPublishCheck>("/api/lighting/publish_check", { method: "POST", body: params, authed: true }),
+
+  publish: (
+    params: LightPublishParams & {
+      /** Publish despite unverified spec claims (warn-never-block; logged). */
+      ack_claims?: boolean;
+      /** Publish despite a number of pieces used as variants. */
+      ack_option?: boolean;
+    }
+  ) =>
     call<{
       success: boolean;
-      results: Record<string, LightPublishResult>;
-      /** A question, not a refusal: the copy claims specs the source doesn't.
-       *  Publish again with ack_claims once the operator checked them. */
+      results?: Partial<Record<LightStore, LightPublishResult>>;
+      /** Questions, not refusals: nothing was written. */
       needs_claim_ack?: boolean;
       claim_report?: ClaimReport;
+      needs_option_ack?: boolean;
+      option_why?: string;
+      name_taken?: LightNamesTaken;
+      bundle_problem?: string;
       error?: string;
     }>("/api/lighting/publish", { method: "POST", body: params, authed: true, answerOn: [409] }),
 
   /** The spec check on the text as it stands now (no Claude call, no cost), so
    *  the "check these specs" box follows what the operator types. */
   claimCheck: (params: {
-    content: Partial<Record<LightStore, { description: string; meta_description: string; m_title_specs: string }>>;
+    content: ServerContent;
     source_text: string;
     product_title: string;
     product_type?: string;
+    product_types?: Partial<LightTypes>;
+    product_name?: string;
+    product_names?: Partial<LightTypes>;
     brief?: LightUnderstandResponse | null;
   }) =>
     call<{ report: ClaimReport; error?: string }>("/api/lighting/claim_check", {
