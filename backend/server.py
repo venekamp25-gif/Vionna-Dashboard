@@ -27122,6 +27122,20 @@ def _light_neg_claim(word):
         return 'stopcontact'
     return 'oplaadbaar'
 
+_LIGHT_DIM_VERB_RE = re.compile(
+    r'\b(?:dim(?:s|med|ming)?\s+(?:it|them|this|him|the\s+(?:lamp|light|glow|bulb)s?|up|down|to\b|from\b|between\b|'
+    r'in\s+(?:\w+\s+)?(?:steps?|stages?|levels?))'
+    r'|(?:tap|touch|press|hold|slide|swipe|twist|turn|rotate)\s+(?:\w+\s+){0,4}?to\s+dim\b'
+    r'|dimming\b|touch[- ]?dim\w*'
+    r'|(?:adjustable|variable)\s+brightness|brightness\s+(?:levels?|settings?|steps?|modes?|control)'
+    r'|adjust\w*\s+(?:the\s+|its\s+)?brightness'
+    r'|dimstand(?:en)?|dimfunctie|dimniveau\w*|dim(?:t|men)\b|dim\s+(?:je|hem|de\s+lamp)\b'
+    r'|helderheids?(?:standen?|niveaus?)|(?:instelbare|verstelbare|regelbare)\s+helderheid'
+    r'|helderheid\s+(?:\w+\s+){0,2}?(?:instelbaar|verstelbaar|regelbaar|aanpas\w*|instel\w*|regel\w*)'
+    r'|dimm(?:en|t|stufen?|funktion|bereich)\b'
+    r'|helligkeits?stufen?|(?:einstellbare|regelbare)\s+helligkeit'
+    r'|helligkeit\s+(?:\w+\s+){0,2}?(?:einstell\w*|regel\w*|anpass\w*)|stufenlos\s+regelbar)', re.I)
+
 # (regex, normalisatie-functie) — elke match wordt één canonieke claim.
 _LIGHT_SPEC_PATTERNS = [
     # IP-rating: IP44, IP 44, IP65-rated
@@ -27152,6 +27166,10 @@ _LIGHT_SPEC_PATTERNS = [
     (re.compile(r'\b(?:dimba(?:ar|re)|dimmbar\w*|dimmable|dimm?schakelaar|'
                 r'dimmers?\b(?!\s*,\s*[a-z]+er\b|\s+(?:than|and|or|but|glow|light|lighting|setting|mood|tone|shade|end|version)\b))\b',
                 re.I), lambda m: 'dimbaar'),
+    # ... and a source that SHOWS the dimming instead of naming it ("dim it in
+    # three steps", "tap to dim", "3 brightness levels", "Helligkeit regelbar").
+    # The verb only: "a dim room" / "dim light" is not a spec.
+    (_LIGHT_DIM_VERB_RE, lambda m: 'dimbaar'),
     # energielabel
     (re.compile(r'\b(?:energielabel|energieklasse|energy\s+class)\s*[:=]?\s*([a-g](?:\+{1,3})?)\b', re.I),
      lambda m: 'energy' + m.group(1).lower()),
@@ -27188,20 +27206,36 @@ def _light_spec_claims(text):
     claims zijn (v1 vergeleek soms alleen het bestaan van het woord).
     Ontkenning wordt een eigen claim ('not:dimbaar'), zodat "niet dimbaar" nooit
     als "dimbaar" gelezen wordt."""
+    return set(_light_spec_where(text))
+
+
+def _light_spec_where(text):
+    """{claim: the words around it}: the same claims as _light_spec_claims, with
+    the piece of text each one stands in, so the operator sees WHAT to check."""
     t = str(text or '')
     # "Two watts" / "twee watt" is a wattage too (aorabrand.co writes it in words)
     t = _LIGHT_NUMWORD_RE.sub(lambda m: f"{_LIGHT_NUMWORDS[m.group(1).lower()]} {m.group(2)}", t)
     t = _LIGHT_DIM_RE.sub(' ', t)        # afmetingen zijn geen wattage
     t = _LIGHT_MAINS_RE.sub(' ', t)      # 230V is een constante
-    out = set()
+    out = {}
+
+    def _around(txt, m):
+        a, b = max(0, m.start() - 45), min(len(txt), m.end() + 45)
+        while a > 0 and not txt[a - 1].isspace():
+            a -= 1
+        while b < len(txt) and not txt[b].isspace():
+            b += 1
+        bit = re.sub(r'\s+', ' ', txt[a:b]).strip()
+        return ('…' if a > 0 else '') + bit + ('…' if b < len(txt) else '')
+
     for rx in (_LIGHT_NEG_RE, _LIGHT_NEG_SOCKET_RE):
         for m in rx.finditer(t):
-            out.add('not:' + _light_neg_claim(m.group(1)))
+            out.setdefault('not:' + _light_neg_claim(m.group(1)), _around(t, m))
     t_pos = _LIGHT_NEG_SOCKET_RE.sub(' ', _LIGHT_NEG_RE.sub(' ', t))    # ontkende specs niet ook positief tellen
     for rx, norm in _LIGHT_SPEC_PATTERNS:
         for m in rx.finditer(t_pos):
             try:
-                out.add(norm(m))
+                out.setdefault(norm(m), _around(t_pos, m))
             except Exception:
                 continue
     return out
@@ -27226,6 +27260,92 @@ def _light_spec_conflicts(generated_text, source_text):
     # and we say 'geen stopcontact nodig' while the source says it plugs in.
     return sorted([c for c in ours if ('not:' + c) in theirs]
                   + [c for c in ours if c.startswith('not:') and c[4:] in theirs])
+
+
+def _light_own_families(product_type='', brief=None, product_title='', source_text=''):
+    """The lamp families this product belongs to: the operator's type first, else
+    every type word of the brief, plus what the source's own opening calls it
+    (aorabrand calls its plug-in lamp a 'wall light' and a 'sconce')."""
+    brief = brief if isinstance(brief, dict) else {}
+    types = brief.get('type') if isinstance(brief.get('type'), dict) else {}
+    anchor = (product_type or '').strip() or ' '.join(str(types.get(k) or '') for k in ('nl', 'de', 'com')).strip()
+    fams = _light_type_families(anchor, placement_only=True)
+    if fams:
+        # Only the opening (meta/og description + hero), where a shop names what
+        # it sells: not the whole page with its comparisons.
+        fams = fams | _light_source_families(f'{product_title} ' + str(source_text or '')[:600])
+    return fams
+
+
+def _light_claim_source(source_text, product_title='', product_type='', brief=None):
+    """Everything a claim in OUR copy may lean on: the competitor's own words,
+    plus the type words and the brief that were read from them. The prompt ORDERS
+    the writer to say 'stekkerlamp', so that word can never be an unverified
+    socket claim. The brief's own power guess only counts when the source itself
+    says something about power: a model guess must not verify a model claim."""
+    brief = brief if isinstance(brief, dict) else {}
+    types = brief.get('type') if isinstance(brief.get('type'), dict) else {}
+    source_text, product_title = str(source_text or ''), str(product_title or '')
+    src_power = _light_spec_claims(source_text + ' ' + product_title) & _LIGHT_POWER_CLAIMS
+    brief_power = ({'socket': 'stopcontact', 'mains': 'stopcontact', 'rechargeable': 'oplaadbaar',
+                    'battery': 'oplaadbaar', 'solar': 'solar'}.get(str(brief.get('power') or '').lower(), '')
+                   if src_power else '')
+    feats = brief.get('features') if isinstance(brief.get('features'), list) else []
+    out = ' '.join([source_text, product_title, str(product_type or ''),
+                    ' '.join(str(types.get(k) or '') for k in ('nl', 'de', 'com')),
+                    str(brief.get('what') or ''), ' '.join(str(f) for f in feats), brief_power])
+    # A lamp on its own battery or on the sun has no cable to the wall.
+    if _light_spec_claims(out) & {'oplaadbaar', 'solar'}:
+        out += ' draadloos'
+    return out
+
+
+def _light_is_socket_product(brief, families):
+    power = str((brief or {}).get('power') or '').lower() if isinstance(brief, dict) else ''
+    return power in ('socket', 'mains') or bool(families & {'plugin'})
+
+
+def _light_claim_check(text, claim_source, socket_product):
+    """The ONE judge of a finished text, for generate, for the live check while
+    the operator edits, and for publish. Before 2026-12-02 publish looked at less
+    of the source than generate did, so it complained about texts that were fine.
+    Returns {} when there is nothing to check."""
+    unverified = _light_unverified_claims(text, claim_source)
+    conflicting = _light_spec_conflicts(text, claim_source)
+    if not socket_product:
+        # 'Geen stopcontact nodig' is only a contradiction for a lamp that plugs
+        # in; a rechargeable one may say it, even when its source mentions an
+        # outlet for charging.
+        conflicting = [c for c in conflicting if c != 'not:stopcontact']
+    if not unverified and not conflicting:
+        return {}
+    where = _light_spec_where(text)
+    return {'unverified': unverified, 'conflicting': conflicting,
+            'where': {c: where[c] for c in dict.fromkeys(unverified + conflicting) if where.get(c)}}
+
+
+def _light_claim_report(data, content):
+    """{store: {unverified, conflicting, where}} for the texts in `content`.
+    Empty when the import has no source text: then there is nothing to hold the
+    copy against."""
+    source_text = str(data.get('source_text') or '')
+    if not source_text.strip():
+        return {}
+    brief = data.get('brief') if isinstance(data.get('brief'), dict) else {}
+    title = str(data.get('product_title') or '')
+    ptype = str(data.get('product_type') or '').strip()
+    claim_source = _light_claim_source(source_text, title, ptype, brief)
+    socket = _light_is_socket_product(brief, _light_own_families(ptype, brief, title, source_text))
+    report = {}
+    for st, c in (content if isinstance(content, dict) else {}).items():
+        blob = '\n'.join(str((c or {}).get(k) or '') for k in ('description', 'meta_description', 'm_title_specs')) \
+            if isinstance(c, dict) else ''
+        if not blob.strip():
+            continue
+        found = _light_claim_check(blob, claim_source, socket)
+        if found:
+            report[st] = found
+    return report
 
 
 def _light_slug(text):
@@ -27916,6 +28036,17 @@ def api_lighting_option_i18n():
     return jsonify(_light_option_i18n(name, values))
 
 
+@app.route('/api/lighting/claim_check', methods=['POST'])
+@require_droplet_token
+def api_lighting_claim_check():
+    """The spec check on the text as it stands now, while the operator edits.
+    No Claude call, no cost. Body: {content:{nl:{description,…}}, source_text,
+    product_title, product_type, brief}. Answer: {report:{store:{…}}}."""
+    data = request.get_json(silent=True) or {}
+    content = data.get('content') if isinstance(data.get('content'), dict) else {}
+    return jsonify({'report': _light_claim_report(data, content)})
+
+
 @app.route('/api/lighting/publish', methods=['POST'])
 @require_droplet_token
 def api_lighting_publish():
@@ -27924,7 +28055,7 @@ def api_lighting_publish():
         option_name:'Kleur', option_values:['Zwart','Goud'],   # [] = single variant
         price, compare_at_price, images:[url], images_by_value:{value:[url]},
         content:{ nl:{description, meta_description, m_title_specs}, ... },
-        source_text, product_title,          # bron voor de spec-gate
+        source_text, product_title, brief,   # bron voor de spec-gate
         ack_claims:false,                    # true = publiceer ondanks waarschuwing
         tags:[],
         kaching:true,                        # zet het custom producttemplate
@@ -27964,35 +28095,29 @@ def api_lighting_publish():
     source_url    = (data.get('source_url') or '').strip()
     product_type  = (data.get('product_type') or '').strip()
     compare_at    = _publish_clean_money(data.get('compare_at_price'))
-    source_text   = str(data.get('source_text') or '')
 
     # SPEC-GATE, server-side. De check bij het genereren zegt niets over de tekst
     # die nu écht gepubliceerd wordt: die kan handmatig bewerkt zijn of uit een
     # oud concept komen. Hercontroleer de echte tekst tegen de echte bron.
     # Warn-never-block: ack_claims=true publiceert alsnog, maar het oordeel gaat
     # mee het logboek in.
-    claim_report = {}
-    if source_text.strip():
-        src_blob = source_text + ' ' + (data.get('product_title') or '')
-        for st, c in (content or {}).items():
-            blob = ' '.join(str((c or {}).get(k) or '')
-                            for k in ('description', 'meta_description', 'm_title_specs'))
-            if not blob.strip():
-                continue
-            unv = _light_unverified_claims(blob, src_blob)
-            con = _light_spec_conflicts(blob, src_blob)
-            if unv or con:
-                claim_report[st] = {'unverified': unv, 'conflicting': con}
+    #
+    # Status 200, never an error code: this is a QUESTION to the operator. It was
+    # a 409, the dashboard's API helper throws on every error code, so "publish
+    # anyway" could never appear and the lamp could not be published at all
+    # (venek, 2026-12-02).
+    claim_report = _light_claim_report(data, {st: c for st, c in content.items() if st in stores})
     if claim_report and not bool(data.get('ack_claims')):
         return jsonify({
             'success': False,
             'needs_claim_ack': True,
             'claim_report': claim_report,
-            'error': ('The copy states specs the competitor never does'
+            'results': {},
+            'error': ('Please check: the copy states specs the competitor never does'
                       + (' — and some the source CONTRADICTS'
                          if any(v['conflicting'] for v in claim_report.values()) else '')
-                      + '. Fix the text, or resend with ack_claims to publish anyway.'),
-        }), 409
+                      + '. Press "I checked it — publish" to go ahead.'),
+        })
 
     results = {}
     for store in stores:
@@ -28576,14 +28701,8 @@ def api_lighting_generate():
     # 'plug-in wall light' keeps both its families.
     _btypes       = brief.get('type') if isinstance(brief.get('type'), dict) else {}
     fam_anchor    = product_type or ' '.join(str(_btypes.get(k) or '') for k in ('nl', 'de', 'com')).strip()
-    families      = _light_type_families(fam_anchor, placement_only=True)
-    # The families the SOURCE itself names in its title / opening lines are the
-    # product's own too: aorabrand calls its plug-in lamp a 'wall light' and a
-    # 'sconce', so 'wandlamp' in our copy mirrors the source, it is not another
-    # lamp type. Only the opening (meta/og description + hero), where a shop
-    # names what it sells — not the whole page with its comparisons.
-    if families:
-        families = families | _light_source_families(product_title + ' ' + source_text[:600])
+    # ... and the families the SOURCE itself names in its title / opening lines.
+    families      = _light_own_families(product_type, brief, product_title, source_text)
     type_dropped  = [k for k in keywords if fam_anchor and _light_type_conflict(k, fam_anchor)]
     keywords      = [k for k in keywords if k not in type_dropped]
     only_field    = (data.get('only_field') or '').strip()
@@ -28609,29 +28728,10 @@ def api_lighting_generate():
         'geen "dimbaar". Beschrijf alleen wat je op de foto en in de tekst ziet.'
     )
 
-    # What may be claimed = the source + what the brief read from it. The
-    # brief's power word counts ('socket' → stopcontact), and 'oplaadbaar'
-    # implies 'draadloos'.
-    # The operator's type and the brief's type words are part of it: the
-    # prompt ORDERS the model to call it a stekkerlamp / Steckdosenlampe, so
-    # that word can never be an unverified socket claim. The brief's own power
-    # guess only counts when the source itself says something about power —
-    # a model guess must not verify a model claim.
-    _src_power = _light_spec_claims(source_text + ' ' + product_title) & _LIGHT_POWER_CLAIMS
-    _brief_power = ({'socket': 'stopcontact', 'mains': 'stopcontact', 'rechargeable': 'oplaadbaar',
-                     'battery': 'oplaadbaar', 'solar': 'solar'}.get(str(brief.get('power') or '').lower(), '')
-                    if _src_power else '')
-    claim_source = ' '.join([source_text, product_title, product_type, type_local or '',
-                             ' '.join(str(_btypes.get(k) or '') for k in ('nl', 'de', 'com')),
-                             str(brief.get('what') or ''),
-                             ' '.join(str(f) for f in (brief.get('features') or [])), _brief_power])
-    if 'oplaadbaar' in _light_spec_claims(claim_source):
-        claim_source += ' draadloos'
-    # 'Geen stopcontact nodig' is only a contradiction for a lamp that plugs in;
-    # a rechargeable lamp may say it (the style example does) even when its
-    # source mentions an outlet for charging.
-    socket_product = (str(brief.get('power') or '').lower() in ('socket', 'mains')
-                      or bool(families & {'plugin'}))
+    # What may be claimed = the source + what the brief read from it
+    # (_light_claim_source); publish and the live check use exactly the same.
+    claim_source = _light_claim_source(source_text, product_title, product_type, brief)
+    socket_product = _light_is_socket_product(brief, families)
     source_thin = len(re.sub(r'\s+', ' ', source_text).strip()) < 80
     source_rule = (
         'LET OP: de bron heeft (bijna) GEEN beschrijving. Verzin dan ook GEEN eigenschappen: niet oplaadbaar, '
@@ -28826,12 +28926,12 @@ Antwoord uitsluitend als geldig JSON:
 
     # Vangnet: het model kan tóch een spec verzinnen. Warn, never block (Billy J-regel)
     # — de medewerker beslist, maar ziet precies wat er niet klopt.
-    blob = ' '.join(str(out.get(k) or '') for k in ('description', 'meta_description', 'm_title_specs'))
-    src_blob = source_text + ' ' + product_title
-    unverified = _light_unverified_claims(blob, src_blob)
-    conflicts = _light_spec_conflicts(blob, src_blob)
+    blob = '\n'.join(str(out.get(k) or '') for k in ('description', 'meta_description', 'm_title_specs'))
+    found = _light_claim_check(blob, claim_source, socket_product)
+    unverified, conflicts = found.get('unverified', []), found.get('conflicting', [])
     out['unverified_claims'] = unverified
     out['conflicting_claims'] = conflicts      # bron zegt het TEGENDEEL
+    out['claim_where'] = found.get('where', {})
     out['source_specs'] = known_specs
     if unverified or conflicts:
         print(f'[lighting] {product_name!r}: unverified={unverified} conflicting={conflicts}')

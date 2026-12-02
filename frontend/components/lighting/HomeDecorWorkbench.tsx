@@ -21,6 +21,7 @@ import { ManualPasteModal } from "@/components/steps/ManualPasteModal";
 import { classifyScrapeError, isShopRefusal } from "@/lib/scrapeError";
 import { BODY_TEXT_THIN, bodyHtmlText } from "@/lib/browserScrape";
 import { BuildStamp } from "@/components/BuildStamp";
+import { claimItems, draftClaimReport, openClaims, type ClaimItem, type ClaimReport } from "@/lib/lightClaims";
 
 /** The API helper throws "API /api/scrape → 429: {json}"; show the operator the
  *  server's own sentence, not the envelope. */
@@ -94,6 +95,26 @@ function Section({
   );
 }
 
+/** The specs to check, one line each: what, in which store, and the words it
+ *  stands in, so checking is reading one sentence. */
+function ClaimList({ items }: { items: ClaimItem[] }) {
+  return (
+    <ul className="mt-2 space-y-1.5">
+      {items.map((i) => (
+        <li key={i.key} className="text-[11.5px] text-text leading-relaxed">
+          <strong>{i.label}</strong>
+          <span className="text-text-dim">
+            {" "}
+            · {i.stores.map((s) => LIGHT_STORE_CONFIG[s as LightStore]?.label ?? s).join(", ")}
+          </span>
+          {i.conflict && <span className="text-danger"> · the competitor says the opposite</span>}
+          {i.where && <span className="block text-[11px] text-text-dim">&ldquo;{i.where}&rdquo;</span>}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function HomeDecorWorkbench() {
   const { draft, patch, patchContent, setKeywords, toggleKeyword, reset } = useLightProduct();
   const [status, setStatus] = useState<LightStatusResponse | null>(null);
@@ -112,6 +133,10 @@ export function HomeDecorWorkbench() {
   const [generating, setGenerating] = useState<LightStore | null>(null);
   const [publishing, setPublishing] = useState(false);
   const [results, setResults] = useState<Record<string, LightPublishResult> | null>(null);
+  // Publish asked "check these specs first": the operator answers here, on the
+  // page, with a button that publishes.
+  const [claimAsk, setClaimAsk] = useState<ClaimReport | null>(null);
+  const [publishError, setPublishError] = useState<string | null>(null);
   const [researchMarket, setResearchMarket] = useState<LightStore>("nl");
   const [kwLoading, setKwLoading] = useState(false);
   const [kwNote, setKwNote] = useState<string | null>(null);
@@ -340,6 +365,7 @@ export function HomeDecorWorkbench() {
       productType: typedType,
       content: {},
       brief: null,
+      checkedClaims: [],
     });
     understandProduct(sourceText, p.title ?? "", typedType);
     // The option in each market's own words: the competitor's "Color / Black"
@@ -500,6 +526,8 @@ export function HomeDecorWorkbench() {
         metaDescription: r.meta_description ?? "",
         mTitleSpecs: r.m_title_specs ?? "",
         unverifiedClaims: r.unverified_claims ?? [],
+        conflictingClaims: r.conflicting_claims ?? [],
+        claimWhere: r.claim_where ?? {},
         sourceSpecs: r.source_specs ?? [],
         languageMismatch: !!r.language_mismatch,
         typeMismatch: r.type_mismatch ?? [],
@@ -527,26 +555,33 @@ export function HomeDecorWorkbench() {
     draft.selectedStores.length > 0 &&
     draft.selectedStores.every((s) => (draft.content[s]?.description ?? "").trim().length > 0);
 
-  /** Publishes. `ack` = the operator already said "yes, publish anyway" to the
-   *  server's spec warning. The server does the real check against the actual
-   *  text (this component's warning is only a generation-time snapshot). */
-  const runPublish = async (ack = false) => {
+  /** The texts of the selected markets, in the shape the server wants. */
+  const contentForServer = () => {
+    const content: Parameters<typeof lightingApi.publish>[0]["content"] = {};
+    for (const s of draft.selectedStores) {
+      const c = draft.content[s];
+      if (c)
+        content[s] = {
+          description: c.description,
+          meta_description: c.metaDescription,
+          m_title_specs: c.mTitleSpecs,
+        };
+    }
+    return content;
+  };
+
+  /** Publishes. `ack` = the operator checked the specs the server asked about.
+   *  The server does the real check against the actual text. */
+  const runPublish = async (ack = false, alreadyChecked: string[] = draft.checkedClaims) => {
     if (!readyToPublish || publishing) return;
     setPublishing(true);
     setResults(null);
+    setPublishError(null);
+    setClaimAsk(null);
     try {
       const selectedUrls = draft.images.filter((i) => i.selected).map((i) => i.url);
-      const content: Parameters<typeof lightingApi.publish>[0]["content"] = {};
-      for (const s of draft.selectedStores) {
-        const c = draft.content[s];
-        if (c)
-          content[s] = {
-            description: c.description,
-            meta_description: c.metaDescription,
-            m_title_specs: c.mTitleSpecs,
-          };
-      }
-      const r = await lightingApi.publish({
+      const content = contentForServer();
+      const send = (ackClaims: boolean) => lightingApi.publish({
         stores: draft.selectedStores,
         product_name: draft.productName.trim(),
         product_type: draft.productType.trim(),
@@ -567,37 +602,39 @@ export function HomeDecorWorkbench() {
         content,
         source_text: draft.sourceText,
         product_title: draft.competitorTitle,
-        ack_claims: ack,
+        brief: draft.brief ?? undefined,
+        ack_claims: ackClaims,
         tags: draft.tags,
         kaching: draft.kaching,
         bundle_collection: draft.bundleCollection || undefined,
         activate: draft.activate,
       });
 
-      // The server refuses once when the copy claims specs the source doesn't.
-      // Warn-never-block: the operator can confirm and it goes through — but the
-      // decision is logged, not just remembered.
+      let r = await send(ack);
+      // The server asks once when the copy claims specs the source doesn't.
+      // Warn-never-block: what the operator already ticked as checked is not
+      // asked again; the rest is asked on the page, with a button that publishes.
       if (r.needs_claim_ack && !ack) {
-        const lines = Object.entries(r.claim_report ?? {}).map(([st, rep]) => {
-          const bits = [
-            rep.unverified.length ? `not stated by the source: ${rep.unverified.join(", ")}` : "",
-            rep.conflicting.length ? `CONTRADICTED by the source: ${rep.conflicting.join(", ")}` : "",
-          ].filter(Boolean);
-          return `${st.toUpperCase()} — ${bits.join(" · ")}`;
-        });
-        const ok = confirm(
-          `Check the specs before this goes live:\n\n${lines.join("\n")}\n\n` +
-            `A wrong IP rating or wattage is a product defect, not a typo. Publish anyway?`
-        );
-        if (ok) await runPublish(true);
-        return;
+        if (openClaims(r.claim_report, alreadyChecked).length > 0) {
+          setClaimAsk(r.claim_report ?? {});
+          return;
+        }
+        r = await send(true);
       }
+      if (!r.success && r.error && !Object.keys(r.results ?? {}).length) throw new Error(r.error);
       setResults(r.results);
     } catch (e) {
-      alert(`Publish failed: ${e instanceof Error ? e.message : e}`);
+      setPublishError(cleanApiError(e));
     } finally {
       setPublishing(false);
     }
+  };
+
+  /** "I checked these": remembered for this lamp. */
+  const markChecked = (items: ClaimItem[]) => {
+    const keys = [...new Set([...draft.checkedClaims, ...items.map((i) => i.key)])];
+    patch({ checkedClaims: keys });
+    return keys;
   };
 
   // Imported = we have a competitor product, even when the operator empties the
@@ -605,10 +642,60 @@ export function HomeDecorWorkbench() {
   const scraped = !!(draft.competitorTitle || draft.sourceText || draft.images.length);
   const haveCopy = draft.selectedStores.some((s) => (draft.content[s]?.description ?? "").length > 0);
 
-  const allClaims = useMemo(
-    () => [...new Set(draft.selectedStores.flatMap((s) => draft.content[s]?.unverifiedClaims ?? []))],
+  const claimReport = useMemo(
+    () => draftClaimReport(draft.selectedStores, draft.content),
     [draft.selectedStores, draft.content]
   );
+  const claimsToCheck = openClaims(claimReport, draft.checkedClaims);
+  const claimsChecked = claimItems(claimReport).filter((i) => draft.checkedClaims.includes(i.key));
+
+  // The box follows the text: after an edit the server looks again (no Claude
+  // call, no cost). An answer that does not come leaves the box as it was.
+  const claimSeq = useRef(0);
+  const claimText = JSON.stringify([
+    draft.sourceText,
+    draft.competitorTitle,
+    draft.productType,
+    draft.brief ? [draft.brief.type, draft.brief.power, draft.brief.what, draft.brief.features] : null,
+    draft.selectedStores.map((s) => [
+      s,
+      draft.content[s]?.description ?? "",
+      draft.content[s]?.metaDescription ?? "",
+      draft.content[s]?.mTitleSpecs ?? "",
+    ]),
+  ]);
+  useEffect(() => {
+    const seq = ++claimSeq.current;
+    setClaimAsk(null); // the question belonged to the text as it was
+    const stores = draft.selectedStores.filter((s) => (draft.content[s]?.description ?? "").trim());
+    if (!stores.length || !draft.sourceText.trim()) return;
+    const t = setTimeout(() => {
+      lightingApi
+        .claimCheck({
+          content: contentForServer(),
+          source_text: draft.sourceText,
+          product_title: draft.competitorTitle,
+          product_type: draft.productType.trim(),
+          brief: draft.brief ?? undefined,
+        })
+        .then((r) => {
+          if (seq !== claimSeq.current || r.error || !r.report) return;
+          for (const s of stores) {
+            patchContent(s, {
+              unverifiedClaims: r.report[s]?.unverified ?? [],
+              conflictingClaims: r.report[s]?.conflicting ?? [],
+              claimWhere: r.report[s]?.where ?? {},
+            });
+          }
+        })
+        .catch(() => {
+          /* could not check: the flags from the last check stay */
+        });
+    }, 900);
+    return () => clearTimeout(t);
+    // claimText holds every input of the check; the rest is read at fire time.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [claimText]);
 
   return (
     <div
@@ -1070,17 +1157,41 @@ export function HomeDecorWorkbench() {
               </div>
             )}
 
-            {allClaims.length > 0 && (
+            {claimsToCheck.length > 0 && (
               <div className="rounded-xl border border-danger/40 bg-danger/10 p-3 mb-4">
                 <p className="text-[12px] text-text">
-                  <strong>Check these specs:</strong> the copy claims {allClaims.join(", ")}, which the
-                  competitor&apos;s page never states.
+                  <strong>Check these specs:</strong> the competitor&apos;s page does not say this, our copy does.
                 </p>
-                <p className="text-[11px] text-text-dim mt-1">
-                  A wrong IP rating on a bathroom lamp is a safety claim, not a marketing detail. Edit
-                  the text, or publish anyway if you know it&apos;s right.
-                </p>
+                <ClaimList items={claimsToCheck} />
+                <div className="mt-2.5 flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => markChecked(claimsToCheck)}
+                    className="px-3 h-7 rounded-lg border border-border bg-bg-elev text-[11.5px] text-text hover:border-accent"
+                  >
+                    I checked these, they are right
+                  </button>
+                  <span className="text-[11px] text-text-dim">
+                    Not right? Change the text below: this list follows along.
+                  </span>
+                </div>
               </div>
+            )}
+            {claimsChecked.length > 0 && (
+              <p className="text-[11px] text-text-dim mb-4">
+                ✓ Checked by you: {claimsChecked.map((i) => i.label).join(", ")}.{" "}
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch((d) => ({
+                      checkedClaims: d.checkedClaims.filter((k) => !claimsChecked.some((i) => i.key === k)),
+                    }))
+                  }
+                  className="text-accent hover:underline"
+                >
+                  Undo
+                </button>
+              </p>
             )}
 
             <div className="space-y-4">
@@ -1294,6 +1405,42 @@ export function HomeDecorWorkbench() {
                   </div>
                 );
               })()}
+
+              {claimAsk && (
+                <div className="rounded-xl border border-warning/40 bg-warning/10 px-3.5 py-3">
+                  <p className="text-[12px] text-text">
+                    <strong>One check before it goes to the store.</strong> Our copy says this, the competitor&apos;s
+                    page does not:
+                  </p>
+                  <ClaimList items={openClaims(claimAsk, draft.checkedClaims)} />
+                  <div className="mt-3 flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const keys = markChecked(openClaims(claimAsk, draft.checkedClaims));
+                        void runPublish(true, keys);
+                      }}
+                      disabled={publishing}
+                      className="px-3.5 h-8 rounded-lg bg-accent text-on-accent text-[12px] font-medium disabled:opacity-40"
+                    >
+                      I checked it, publish
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setClaimAsk(null)}
+                      className="text-[11.5px] text-text-dim hover:text-text"
+                    >
+                      Not yet, I want to change the text
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {publishError && (
+                <p className="rounded-xl border border-danger/40 bg-danger/10 px-3.5 py-2.5 text-[11.5px] text-danger">
+                  Publish failed: {publishError}
+                </p>
+              )}
 
               <button
                 // NOT onClick={runPublish}: that hands the MouseEvent to `ack`,

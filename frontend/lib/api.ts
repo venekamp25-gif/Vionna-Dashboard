@@ -10,6 +10,7 @@ import {
   fetchPageHtmlFromBrowser,
   fetchProductJsonFromBrowser,
 } from "./browserScrape";
+import type { ClaimReport } from "./lightClaims";
 import type { SsStoreSummary, SsByAction } from "./spyShield";
 import type { TypeCheck } from "./typeCheck";
 
@@ -90,7 +91,16 @@ function serverErrorMessage(body: string): string | null {
 
 async function call<T>(
   path: string,
-  init?: { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal; authed?: boolean }
+  init?: {
+    method?: "GET" | "POST";
+    body?: unknown;
+    signal?: AbortSignal;
+    authed?: boolean;
+    /** Error codes that carry an ANSWER (a question back to the operator), so the
+     *  body is returned instead of thrown away. A 409 "check these specs" that
+     *  only became an alert is why a lamp could not be published at all. */
+    answerOn?: number[];
+  }
 ): Promise<T> {
   const fetchOnce = (token: string | null) => {
     const headers: Record<string, string> = {};
@@ -147,7 +157,7 @@ async function call<T>(
     res = await fetchResilient(null);
   }
 
-  if (!res.ok) {
+  if (!res.ok && !init?.answerOn?.includes(res.status)) {
     const text = await res.text().catch(() => "");
     // The backend already translates what it can into a sentence a colleague can
     // act on ("Higgsfield account is out of credits…"). Show THAT, not the JSON
@@ -1826,6 +1836,10 @@ export interface LightGenerateResponse {
   /** Spec claims our copy makes that the competitor's page never stated
    *  (IP rating, wattage, lumen, kelvin, cap, dimmable). Warn-only. */
   unverified_claims?: string[];
+  /** Claims the source says the OPPOSITE of ("not dimmable" → we say dimmable). */
+  conflicting_claims?: string[];
+  /** The words each flagged claim stands in, so the operator sees what to check. */
+  claim_where?: Record<string, string>;
   /** Spec claims the source itself states — these are safe to use. */
   source_specs?: string[];
   /** Ticked keywords about a DIFFERENT lamp type than `product_type` — left out
@@ -1982,6 +1996,8 @@ export const lightingApi = {
      *  because the generate-time check says nothing about text edited afterwards. */
     source_text?: string;
     product_title?: string;
+    /** The import-time understanding: the same one the copy was written from. */
+    brief?: LightUnderstandResponse | null;
     /** Publish despite unverified spec claims (warn-never-block; logged). */
     ack_claims?: boolean;
     tags?: string[];
@@ -1993,11 +2009,27 @@ export const lightingApi = {
     call<{
       success: boolean;
       results: Record<string, LightPublishResult>;
-      /** 409: the server refused because the copy claims specs the source doesn't. */
+      /** A question, not a refusal: the copy claims specs the source doesn't.
+       *  Publish again with ack_claims once the operator checked them. */
       needs_claim_ack?: boolean;
-      claim_report?: Record<string, { unverified: string[]; conflicting: string[] }>;
+      claim_report?: ClaimReport;
       error?: string;
-    }>("/api/lighting/publish", { method: "POST", body: params, authed: true }),
+    }>("/api/lighting/publish", { method: "POST", body: params, authed: true, answerOn: [409] }),
+
+  /** The spec check on the text as it stands now (no Claude call, no cost), so
+   *  the "check these specs" box follows what the operator types. */
+  claimCheck: (params: {
+    content: Partial<Record<LightStore, { description: string; meta_description: string; m_title_specs: string }>>;
+    source_text: string;
+    product_title: string;
+    product_type?: string;
+    brief?: LightUnderstandResponse | null;
+  }) =>
+    call<{ report: ClaimReport; error?: string }>("/api/lighting/claim_check", {
+      method: "POST",
+      body: params,
+      authed: true,
+    }),
 };
 
 // ── After Quotation ──────────────────────────────────────────────────────────
