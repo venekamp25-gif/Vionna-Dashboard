@@ -140,3 +140,7 @@ blog_views.json
 backend/blog_views.json
 blog_playbook.json
 backend/blog_playbook.json
+# When Slack was last told about a Claude model (backend/server.py, _llm_alert)
+llm_watch.json
+backend/llm_watch.json
+backend/llm_watch.json.tmp
