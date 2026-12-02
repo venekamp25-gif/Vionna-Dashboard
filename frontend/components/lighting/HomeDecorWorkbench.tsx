@@ -40,7 +40,7 @@ function priceHint(price: string): string {
 }
 
 export function HomeDecorWorkbench() {
-  const { draft, saved, otherLamp, current, patch } = useLightProduct();
+  const { draft, saved, otherLamp, saveHere, current, patch } = useLightProduct();
   const imp = useLightImport();
   const [status, setStatus] = useState<LightStatusResponse | null>(null);
   const [statusFailed, setStatusFailed] = useState(false);
@@ -67,6 +67,18 @@ export function HomeDecorWorkbench() {
   // tries, and the server says what is wrong.
   const connected = status ? status.ready : null;
   const imported = hasImport(draft);
+
+  /** The other tab's lamp comes here: ask when a text on this page is in no store yet. */
+  const showOther = () => {
+    const lost = unpublishedCopy(current());
+    if (
+      !lost.length ||
+      confirm(
+        `The text for ${listAnd(lost.map(storeLabel))} is not published yet. Throw this lamp away and show the other tab?`
+      )
+    )
+      location.reload();
+  };
 
   /** `done`: every store has the lamp, so only ask when a text would be lost. */
   const startOver = (done: boolean) => {
@@ -121,9 +133,18 @@ export function HomeDecorWorkbench() {
         </div>
         {otherLamp ? (
           <p role="alert" className="basis-full text-[12px] text-warning">
-            Another lamp is open in another tab. This tab does not save any more.{" "}
-            <button type="button" onClick={() => location.reload()} className={LINK}>
-              Show that lamp
+            Something else is open in another tab, so this tab does not save any more.{" "}
+            <button type="button" onClick={showOther} className={LINK}>
+              Show that instead
+            </button>{" "}
+            <button
+              type="button"
+              onClick={() => {
+                if (confirm("From now on this lamp is saved, and what is in the other tab is not. Go on with this one?")) saveHere();
+              }}
+              className={LINK}
+            >
+              Go on with this one
             </button>
           </p>
         ) : (

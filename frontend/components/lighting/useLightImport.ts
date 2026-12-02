@@ -20,6 +20,7 @@ import {
   unpublishedCopy,
   unsavedBundle,
   withBundleRead,
+  type LightDraft,
   type LightOptionI18n,
   type LightStoreKey,
 } from "@/lib/lightDraft";
@@ -28,6 +29,9 @@ import { useLightProduct } from "@/lib/lightProduct";
 import { cleanApiError, storeLabel } from "./lightUi";
 
 type Product = NonNullable<ScrapedProduct["product"]>;
+
+/** What another lamp would throw away: another answer = something was written since. */
+const atRisk = (d: LightDraft) => JSON.stringify([LIGHT_STORES.map((s) => copyText(d.content[s])), unsavedBundle(d)]);
 
 /**
  * Importing a lamp and everything that follows by itself: reading what it is, the
@@ -192,7 +196,8 @@ export function useLightImport() {
             `The text for ${listAnd(lost.map(storeLabel))} is not published yet. ` +
               "Import another lamp and throw this one away?"
           ));
-      agreed.current = ok && lost.length + loose.length > 0 ? lampKey(url) : ""; // only a real yes counts
+      // Only a real yes counts, and only for what stood there then.
+      agreed.current = ok && lost.length + loose.length > 0 ? lampKey(url) + atRisk(d) : "";
       return ok;
     },
     [current]
@@ -219,6 +224,7 @@ export function useLightImport() {
   const stopImport = () => {
     if (!importing) return;
     seq.current.import++;
+    agreed.current = ""; // published instead: the earlier yes is over
     setImporting(false);
     setNote("The other lamp was not loaded, because you published this one. Press Import to read it.");
   };
@@ -289,7 +295,7 @@ export function useLightImport() {
   const closePaste = () => setPaste((x) => ({ ...x, open: false }));
   const takePasted = (p: Product) => {
     const url = current().competitorUrl.trim();
-    if ((!url || agreed.current !== lampKey(url)) && !mayReplace(url)) return; // Cancel: the pasted text stays
+    if ((!url || agreed.current !== lampKey(url) + atRisk(current())) && !mayReplace(url)) return; // Cancel: the pasted text stays
     closePaste();
     seq.current.import++; // the try from this browser may still be running
     setImporting(false);

@@ -5,6 +5,7 @@ import {
   EMPTY_CONTENT,
   LIGHT_STORES,
   emptyDraft,
+  hasImport,
   loadDraft,
   readStores,
   type LightContent,
@@ -30,6 +31,8 @@ interface Ctx {
   saved: boolean;
   /** Another tab opened another lamp: this tab does not save any more. */
   otherLamp: boolean;
+  /** The operator goes on in this tab: what stands here is saved again. */
+  saveHere: () => void;
   /** The newest draft, also inside an async function that started earlier. */
   current: () => LightDraft;
   /** Merge fields into the draft. Pass a function to read the LIVE draft at apply
@@ -107,8 +110,8 @@ export function LightProductProvider({ children }: { children: ReactNode }) {
       } catch {
         return;
       }
-      // Another lamp there: this tab must not save this one over it.
-      if (next.importedUrl !== live.current.importedUrl) {
+      // Another lamp there: this tab must not save this one over it. (No lamp here: just follow.)
+      if (next.importedUrl !== live.current.importedUrl && hasImport(live.current)) {
         stopped.current = true;
         setOtherLamp(true);
         return;
@@ -150,6 +153,11 @@ export function LightProductProvider({ children }: { children: ReactNode }) {
           return { ...d, selectedStores };
         }),
       reset: () => update(() => emptyDraft(rememberedStores())),
+      saveHere: () => {
+        stopped.current = false;
+        setOtherLamp(false);
+        update((d) => ({ ...d }));
+      },
     }),
     [update]
   );
