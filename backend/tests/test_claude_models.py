@@ -384,6 +384,8 @@ def test_all_text_blocks_are_read(read):
     two = _msg('one ')
     two.content.append(types.SimpleNamespace(type='text', text='two'))
     two.content.append(types.SimpleNamespace(type='tool_use', name='t', input={}))
+    # What is not a text block never counts, also when it happens to carry a text.
+    two.content.insert(0, types.SimpleNamespace(type='thinking', text='not this'))
     assert read(two) == 'one two'
 
 
