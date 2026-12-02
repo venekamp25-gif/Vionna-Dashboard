@@ -3722,7 +3722,7 @@ def _light_power_conflict(keyword, power):
     k = keyword or ''
     if p in ('socket', 'mains'):
         return bool(_LIGHT_POWER_WORDS['rechargeable'].search(k) or _LIGHT_POWER_WORDS['solar'].search(k))
-    if p in ('rechargeable', 'battery'):
+    if p in ('rechargeable', 'battery', 'cordless'):
         return bool(_LIGHT_POWER_WORDS['socket'].search(k) or _LIGHT_POWER_WORDS['solar'].search(k))
     if p == 'solar':
         return bool(_LIGHT_POWER_WORDS['socket'].search(k))
@@ -7590,39 +7590,75 @@ def api_what_to_list():
 # its volume: "hanglamp" (33.100/mnd) is worthless copy for a plug-in night
 # light. The family of the product type comes from the operator's own words.
 _LIGHT_TYPE_FAMILIES = {
-    'pendant':  r"hanglamp\w*|pendellamp\w*|pendelleucht\w*|hängelamp\w*|haengelamp\w*|pendant\b|pendants\b|hanging (?:light|lamp)",
-    'ceiling':  r"plafondlamp\w*|plafonni[eè]re\w*|deckenleucht\w*|deckenlamp\w*|ceiling (?:light|lamp)|flush ?mount",
-    'floor':    r"vloerlamp\w*|staande lamp\w*|stehlamp\w*|stehleucht\w*|floor (?:light|lamp)",
-    'table':    r"tafellamp\w*|tischlamp\w*|tischleucht\w*|table (?:light|lamp)|bedside (?:light|lamp)|nachtkastlamp\w*",
-    'desk':     r"bureaulamp\w*|schreibtischlamp\w*|schreibtischleucht\w*|desk (?:light|lamp)",
-    'wall':     r"wandlamp\w*|wandleucht\w*|wall (?:light|lamp|sconce)|sconce",
-    'plugin':   r"stekkerlamp\w*|stopcontact ?lamp\w*|lamp (?:in|voor) (?:het )?stopcontact|nachtlamp\w*|"
-                r"steckdosenlamp\w*|steckdosenleucht\w*|nachtlicht\w*|plug[- ]?in (?:light|lamp|night ?light|wall light)|"
-                r"night ?light\w*|socket (?:light|lamp)",
+    # The English words start at a word: 'porTABLE LIGHT', 'cHANGING LIGHT'.
+    'pendant':  r"hanglamp\w*|pendellamp\w*|pendelleucht\w*|h(?:ä|ae)nge(?:lamp|leucht)\w*|\bpendants?\b|"
+                r"\bhanging (?:light|lamp)",
+    'ceiling':  r"plafondlamp\w*|plafonni[eè]re\w*|deckenleucht\w*|deckenlamp\w*|\bceiling (?:light|lamp)|flush ?mount",
+    'floor':    r"vloerlamp\w*|staande lamp\w*|stehlamp\w*|stehleucht\w*|\bfloor (?:light|lamp)",
+    'table':    r"tafellamp\w*|tischlamp\w*|tischleucht\w*|\btable (?:light|lamp)|\bbedside (?:light|lamp)|nachtkastlamp\w*",
+    'desk':     r"bureaulamp\w*|schreibtischlamp\w*|schreibtischleucht\w*|\bdesk (?:light|lamp)",
+    'wall':     r"wandlamp\w*|wandleucht\w*|\bwall (?:light|lamp|sconce)|sconce",
+    'plugin':   r"stekkerlamp\w*|stopcontact ?lamp\w*|lamp (?:in|voor) (?:het )?stopcontact|"
+                r"steckdosenlamp\w*|steckdosenleucht\w*|steckerlamp\w*|steckerleucht\w*|stecker-?licht\w*|"
+                r"plug[- ]?in (?:light|lamp|night ?light|nachtlamp\w*|nachtlicht\w*|wall light)|\bsocket (?:light|lamp)|"
+                # a night light whose words say it goes in a socket
+                r"(?:stekker|stopcontact|steckdosen?)[- ]?nacht(?:lamp|licht)\w*|"
+                r"nacht(?:lamp|licht)\w*(?: \w+){0,3} (?:stekker|stopcontact|steckdose|stecker)\w*|"
+                r"\bnight[- ]?light\w*(?: \w+){0,3} (?:plug|socket|outlet)\w*",
     'spot':     r"\bspots?\b|spotlight\w*|inbouwspot\w*|opbouwspot\w*|einbaustrahler|strahler|downlight\w*",
-    'strip':    r"led[- ]?strip\w*|lichtslang|lichtstreifen|light strip\w*|led ?band",
+    'strip':    r"led[- ]?strip\w*|led[- ]?streifen\w*|lichtslang|lichtstreifen|light strip\w*|\bled ?band",
     'outdoor':  r"buitenlamp\w*|tuinlamp\w*|tuinverlichting|au(?:ß|ss)enleucht\w*|au(?:ß|ss)enlamp\w*|gartenlamp\w*|"
-                r"gartenleucht\w*|outdoor (?:light|lamp)|garden (?:light|lamp)|solar ?(?:light|lamp)|"
-                r"solarlamp\w*|solarleucht\w*|tuinlantaarn\w*",
+                r"gartenleucht\w*|\boutdoor (?:light|lamp)|\bgarden (?:light|lamp)|\bsolar ?(?:light|lamp)|"
+                r"solarlamp\w*|solarleucht\w*|tuinlantaarn\w*|"
+                r"solar[- ]?(?:garden |tuin|garten)?(?:torch|fakkel|fackel|lantern|lantaarn|latern)\w*|"
+                r"(?:tuin|garten)(?:fakkel|fackel)\w*",
     'chandelier': r"kroonluchter\w*|kronleuchter\w*|chandelier\w*",
-    'portable': r"draadloze lamp\w*|oplaadbare lamp\w*|akku ?lamp\w*|akkuleucht\w*|kabellose lamp\w*|"
-                r"cordless (?:light|lamp)|rechargeable (?:light|lamp)|portable (?:light|lamp)",
+    'portable': r"draadloze lamp\w*|oplaadbare lamp\w*|draagbare lamp\w*|\bakku[- ]?(?:lamp|leucht)\w*|kabellose lamp\w*|"
+                r"tragbare lamp\w*|\bcordless (?:light|lamp)|\brechargeable (?:light|lamp)|\bportable (?:light|lamp)",
+    # Added 2026-12-02: the stores sell these, and without a family the type word,
+    # the keyword filter and the copy check all fell back to guessing.
+    'camping':  r"camping[- ]?(?:lamp|licht|lantaarn|verlichting|leucht|latern|light|lantern)\w*|"
+                r"kampeer(?:lamp|licht|lantaarn|verlichting)\w*|\btent ?(?:light|lamp)\w*|\btentlamp\w*|"
+                r"\bzelt(?:lamp|leucht|licht)\w*",
+    'string':   r"lichtsnoer\w*|lichtslinger\w*|tuinslinger\w*|led[- ]?slinger\w*|lichterkette\w*|"
+                r"\bstring[- ]?lights?\b|\bfairy[- ]?lights?\b|\blight[- ]strings?\b",
+    'reading':  r"leeslamp\w*|boeklamp\w*|leselamp\w*|leseleucht\w*|buchlamp\w*|\breading (?:light|lamp)\w*|"
+                r"\bbook[- ]?(?:light|lamp)\w*",
+    'mood':     r"sfeerlamp\w*|dekolamp\w*|stimmungs(?:licht|lamp|leucht)\w*|\bmood (?:light|lamp)\w*|\btree lamp\w*|"
+                r"boomlamp\w*|baumlamp\w*|\bmushroom lamp\w*|paddenstoellamp\w*|pilzlamp\w*",
+    # A night light sits in a socket, stands on a table or is rechargeable: until
+    # 2026-12-02 these words meant 'plugin', so a rechargeable one was sold as a
+    # Steckdosenlampe.
+    'night':    r"nacht(?:lamp|licht)\w*|nachtleuchten?\b|\bnight[- ]?(?:light|lamp)\w*",
 }
 _LIGHT_TYPE_RES = {k: re.compile(v, re.I) for k, v in _LIGHT_TYPE_FAMILIES.items()}
 # 'portable' (oplaadbaar/draadloos/akku) is a POWER attribute that combines
 # with any placement: an "oplaadbare tafellamp" is table AND portable. It never
 # competes with another family (review of PR #66: legitimate seeds were dropped
-# and correct copy flagged).
-_LIGHT_ATTR_FAMILIES = {'portable'}
+# and correct copy flagged). 'reading' and 'mood' say what a lamp is FOR, not
+# where it goes: a reading lamp may stand on a desk or clip on a book, and their
+# words are ordinary in the copy of other lamps (measured 2026-12-02).
+_LIGHT_ROLE_FAMILIES = {'reading', 'mood', 'night'}
+_LIGHT_ATTR_FAMILIES = {'portable'} | _LIGHT_ROLE_FAMILIES
+# One lamp, several words ("plug-in wall light"): the family that names it.
+_LIGHT_FAMILY_ORDER = ('plugin', 'camping', 'string', 'chandelier', 'pendant', 'ceiling', 'wall', 'spot', 'strip',
+                       'floor', 'desk', 'table', 'reading', 'night', 'mood', 'outdoor', 'portable')
+# Where a night light can be.
+_LIGHT_NIGHT_PLACES = {'plugin', 'table', 'wall'}
+# What a lamp of this kind is also called: 'tuinverlichting' says where a string
+# of lights hangs, not that it is another lamp.
+_LIGHT_FAMILY_ALSO = {'string': {'outdoor'}, 'camping': {'outdoor'}}
 # The copy check runs over PROSE, where bare 'spot(s)', 'nachtlampje', 'night
 # light', 'sconce' and 'Strahler' are ordinary words, not a type claim. Only
 # compound lamp nouns count there; the keyword table above stays as it is.
-_LIGHT_TYPE_COPY_FAMILIES = dict(_LIGHT_TYPE_FAMILIES)
+# ('neem hem mee als campinglamp' is a use, like reading and mood.)
+_LIGHT_TYPE_COPY_FAMILIES = {k: v for k, v in _LIGHT_TYPE_FAMILIES.items()
+                             if k not in _LIGHT_ROLE_FAMILIES | {'camping'}}
 _LIGHT_TYPE_COPY_FAMILIES['spot'] = r"spotlight\w*|inbouwspot\w*|opbouwspot\w*|einbaustrahler|downlight\w*"
 _LIGHT_TYPE_COPY_FAMILIES['wall'] = r"wandlamp\w*|wandleucht\w*|wall (?:light|lamp|sconce)"
 _LIGHT_TYPE_COPY_FAMILIES['plugin'] = (r"stekkerlamp\w*|stopcontact ?lamp\w*|lamp (?:in|voor) (?:het )?stopcontact|"
-                                       r"steckdosenlamp\w*|steckdosenleucht\w*|plug[- ]?in (?:light|lamp|night ?light|wall light)|"
-                                       r"socket (?:light|lamp)")
+                                       r"steckdosenlamp\w*|steckdosenleucht\w*|steckerlamp\w*|steckerleucht\w*|"
+                                       r"plug[- ]?in (?:light|lamp|night ?light|wall light)|socket (?:light|lamp)")
 _LIGHT_TYPE_COPY_RES = {k: re.compile(v, re.I) for k, v in _LIGHT_TYPE_COPY_FAMILIES.items()}
 # "als een (ingebouwde) wandlamp" / "like a (hard-wired) sconce" / "wie eine (fest
 # installierte) Wandleuchte": a comparison, removed before the type check.
@@ -7657,6 +7693,22 @@ def _light_type_families(text, placement_only=False, table=None):
     return fams - _LIGHT_ATTR_FAMILIES if placement_only else fams
 
 
+def _light_placements(text):
+    """The lamp kinds `text` names, for comparing two texts."""
+    fams = _light_type_families(text)
+    return (fams - _LIGHT_ATTR_FAMILIES) or (set(_LIGHT_NIGHT_PLACES) if 'night' in fams else set())
+
+
+def _light_also(fams):
+    """`fams` plus what a lamp of that kind is also called."""
+    return set(fams).union(*(_LIGHT_FAMILY_ALSO.get(f, ()) for f in fams))
+
+
+def _light_main_family(fams):
+    """The one family that names the lamp when its words name several."""
+    return next((f for f in _LIGHT_FAMILY_ORDER if f in (fams or ())), None)
+
+
 def _light_source_families(text):
     """Families a SOURCE names as what it sells: prose table, comparisons
     ("like a hard-wired sconce") and negations ("unlike a ceiling light",
@@ -7671,10 +7723,10 @@ def _light_type_conflict(keyword, product_type):
     """True when the keyword names a lamp type the product is NOT. A keyword
     without any type word ('warm licht eettafel') never conflicts; a product
     type we cannot place in a family never blocks anything (warn, never block)."""
-    want = _light_type_families(product_type, placement_only=True)
+    want = _light_also(_light_placements(product_type))
     if not want:
         return False
-    have = _light_type_families(keyword, placement_only=True)
+    have = _light_placements(keyword)
     return bool(have) and not (have & want)
 
 
@@ -19155,7 +19207,7 @@ def history():
 
     entries = []
     try:
-        with open(_path, 'r', encoding='utf-8') as f:
+        with open(_path, 'r', encoding='utf-8', errors='replace') as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -21999,6 +22051,11 @@ def _schedule_restart():
         _aq_lock = globals().get('_AQ_APPLY_LOCK')
         for _ in range(240):
             if not (_aq_lock and _aq_lock.locked()):
+                break
+            time.sleep(5)
+        # Same for a lamp: cut in half it has no photos (max 5 min).
+        for _ in range(60):
+            if not (globals().get('_LIGHT_BUSY') or {}).get('n'):
                 break
             time.sleep(5)
         subprocess.Popen([sys.executable] + sys.argv)
@@ -27582,32 +27639,48 @@ def _light_claim_check(text, claim_source, socket_product):
             'where': {c: where[c] for c in dict.fromkeys(unverified + conflicting) if where.get(c)}}
 
 
+def _light_typed_types(data):
+    """{store: the product type the request gives for that store}."""
+    raw = data.get('product_types') if isinstance(data.get('product_types'), dict) else {}
+    return {st: ' '.join(str(raw.get(st) or '').split())[:80] for st in ('nl', 'de', 'com')
+            if str(raw.get(st) or '').strip()}
+
+
 def _light_claim_report(data, content):
-    """{store: {unverified, conflicting, where}} for the texts in `content`.
-    Empty when the import has no source text: then there is nothing to hold the
-    copy against."""
+    """{store: {unverified, conflicting, where, names?}} for the texts in `content`.
+    `names` = the other shop's own names that stand in our text. Claims are only
+    checked when the import has a source text: without one there is nothing to
+    hold the copy against."""
     source_text = str(data.get('source_text') or '')
-    if not source_text.strip():
-        return {}
     brief = data.get('brief') if isinstance(data.get('brief'), dict) else {}
     title = str(data.get('product_title') or '')
     ptype = str(data.get('product_type') or '').strip()
-    claim_source = _light_claim_source(source_text, title, ptype, brief)
-    socket = _light_is_socket_product(brief, _light_own_families(ptype, brief, title, source_text))
+    types = _light_typed_types(data)
+    per_name = data.get('product_names') if isinstance(data.get('product_names'), dict) else {}
+    own_names = [data.get('product_name')] + list(per_name.values())
+    foreign = [str(n) for n in (brief.get('source_names') or []) if str(n).strip()][:8] \
+        if isinstance(brief.get('source_names'), list) else []
+    claim_source = socket = None
+    if source_text.strip():
+        claim_source = _light_claim_source(source_text, title, ' '.join([ptype] + list(types.values())), brief)
+        socket = _light_is_socket_product(brief, _light_own_families(ptype, brief, title, source_text))
     report = {}
     for st, c in (content if isinstance(content, dict) else {}).items():
         blob = '\n'.join(str((c or {}).get(k) or '') for k in ('description', 'meta_description', 'm_title_specs')) \
             if isinstance(c, dict) else ''
         if not blob.strip():
             continue
-        found = _light_claim_check(blob, claim_source, socket)
+        found = _light_claim_check(blob, claim_source, socket) if claim_source is not None else {}
+        names = _light_source_name_hits(blob, foreign, own_names)
+        if names:
+            found = {'unverified': [], 'conflicting': [], 'where': {}, **found, 'names': names}
         if found:
             report[st] = found
     return report
 
 
 def _light_slug(text):
-    return _publish_slug(text)
+    return _publish_slug(re.sub(r'[™®©]', '', str(text or '')))
 
 
 # ── Variant option name + values per market ───────────────────────────────
@@ -27639,6 +27712,8 @@ _LIGHT_OPT_NAME_RES = [
     ('size',     re.compile(r'\bsize|\bmaat|gr[öo](?:ß|ss)e|taille|formaat|\bformat|afmeting|abmessung|dimension', re.I)),
     ('colour',   re.compile(r'colou?r|kleur|farbe|couleur|finish|afwerking|oberfl', re.I)),
     ('design',   re.compile(r'design|style|stijl|\bmodel|gestaltung|ausf[üu]hrung|uitvoering|version|versie', re.I)),
+    # Last on purpose: 'Farbe & Menge' is a colour, 'Paketgröße' a size.
+    ('quantity', re.compile(r'bund(?:le|el)|\bmenge|\bdeals?\b|pakket|\bpaket|\bstuks?\b|\bpieces?\b|\bpcs\b', re.I)),
 ]
 
 # key, nl, de, com, extra aliases (any language; matched lower-case, deaccented)
@@ -27899,7 +27974,7 @@ def _light_collection_id(store, handle, hdrs):
     if not handle:
         return None
     try:
-        return _probe_collection_by_handle(store, handle, hdrs)
+        return _probe_collection_by_handle(store, handle, hdrs)[0]
     except Exception as e:
         print(f'[lighting] collection lookup failed ({handle}): {e}')
         return None
@@ -28135,7 +28210,7 @@ def _light_channels_heal_once(stores=None):
         state = {}
     by_store = {}
     try:
-        with open(LIGHTING_HISTORY_PATH, encoding='utf-8') as f:
+        with open(LIGHTING_HISTORY_PATH, encoding='utf-8', errors='replace') as f:
             for line in f:
                 try:
                     h = json.loads(line)
@@ -28304,318 +28379,933 @@ def api_lighting_claim_check():
     return jsonify({'report': _light_claim_report(data, content)})
 
 
+# ── Publish: one lamp, in one or more stores ────────────────────────────────
+# The product page layout of a lamp. Measured 2026-12-02: on NL and DE this layout
+# shows no normal price line (the bundle block carries the price), so a lamp gets
+# it there only together with a bundle. On .com every lamp uses it.
+_LIGHT_LAYOUTS = {'nl': 'kaching-standaard', 'de': 'standaard-kaching', 'com': 'bestseller-com'}
+_LIGHT_LAYOUT_ALWAYS = ('com',)
+_LIGHT_LAYOUT_TTL = 600
+_LIGHT_LAYOUT_CACHE = {}              # (store, layout) -> (time, True | False)
+
+# Shopify's own category list. Google and the sales channels read it.
+_LIGHT_CATEGORY = {
+    'plugin': 'hg-13-10', 'table': 'hg-13-5-5', 'desk': 'hg-13-5-2', 'floor': 'hg-13-5-3', 'wall': 'hg-13-9-4',
+    'pendant': 'hg-13-9-5', 'ceiling': 'hg-13-9-2', 'chandelier': 'hg-13-9-3', 'spot': 'hg-13-3', 'strip': 'hg-13-8-1',
+    'string': 'hg-13-8', 'outdoor': 'hg-13-6', 'camping': 'sg-4-2-3', 'reading': 'hg-13-5-4', 'mood': 'hg-13-5',
+    'night': 'hg-13-10',
+    'portable': 'hg-13-5-5'}
+_LIGHT_CATEGORY_DEFAULT = 'hg-13'
+
+# Menu collections that are filled by hand. The others fill themselves from the
+# name (title contains SOLARIFY…), so they need nothing here.
+_LIGHT_HAND_COLLECTIONS = {
+    'AMBIENTIFY': {'de': ('tls-2-0',)},
+    'CAMPIFY': {'nl': ('campify',), 'de': ('campify™',), 'com': ('campify',)},
+    'LUNIFY': {'nl': ('lunify',), 'de': ('lumify™',), 'com': ('lunify',)},
+    'LUMIFY': {'nl': ('lunify',), 'de': ('lumify™',), 'com': ('lunify',)},
+}
+_LIGHT_WIRED_COLLECTIONS = {'table': ('bedrade-tafellampen', 'bedrade-verlichting'),
+                            'pendant': ('hanglampen', 'bedrade-verlichting')}
+
+# The bundle recipe: what Claude needs to make the deal in Kaching. It is stored on
+# the product, so nothing gets lost between publishing and making the deal.
+LIGHT_BUNDLE_MAX_QTY = 10             # the cart drawer shows no button above 10 pieces
+LIGHT_BUNDLE_MAX_PCT = 90
+_LIGHT_DISCOUNT_NAME = {'nl': 'BUNDEL-DEAL', 'de': 'Bundle-Rabatt', 'com': 'Bundle sale'}
+
+_LIGHT_BUSY = {'n': 0}                # lamps being published now; a restart waits for them
+_LIGHT_BUSY_LOCK = threading.Lock()
+_LIGHT_CREATING = set()               # (store, handle) being created right now
+_LIGHT_RECENT = {}                    # (store, product id) -> page it was made from
+LIGHT_LOOKUP_SECONDS = 40
+
+
+def _light_source_mark(url, title=''):
+    """One short text for "this competitor page", so a second press on Publish is
+    recognised as a retry. '' when nothing identifies the page."""
+    u = re.sub(r'[?#].*$', '', str(url or '').strip().lower())
+    u = re.sub(r'^https?://(?:www\.)?', '', u).rstrip('/')
+    u = re.sub(r'/collections/[^/]+/products/', '/products/', u)
+    if u:
+        return u
+    t = _light_plain(title)
+    return f'title:{t}' if t else ''
+
+
+def _light_history_rows():
+    """The lamps this portal published, oldest first. [] when there is no log."""
+    rows = []
+    try:
+        # A line cut off inside a letter must not stop every publish.
+        with open(LIGHTING_HISTORY_PATH, encoding='utf-8', errors='replace') as f:
+            for line in f:
+                try:
+                    h = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(h, dict) and h.get('product_id') and h.get('store'):
+                    rows.append(h)
+    except OSError:
+        pass
+    return rows
+
+
+def _light_started(store, handle, mark, pid=None):
+    """Written down just BEFORE Shopify is asked to make a lamp (pid None) and again at
+    the answer: 0 = a clear no, else the lamp's number. On disk, so a restart in the
+    middle is survived. A hash, never the address of the page."""
+    if not mark:
+        return
+    try:
+        with open(LIGHTING_HISTORY_PATH + '.started', 'a', encoding='utf-8') as f:
+            f.write(json.dumps([store, handle, hashlib.sha256(mark.encode('utf-8')).hexdigest()[:20], pid,
+                                int(time.time())]) + '\n')
+    except OSError as e:
+        print(f'[lighting] started log failed: {e}')
+
+
+def _light_started_here(store, handle, mark, pid, status):
+    """Is product `pid` the lamp an earlier press was making from this page? Without an
+    answer from Shopify only a draft, and only for two hours: a live lamp was not
+    made a moment ago."""
+    key = [store, handle, hashlib.sha256(mark.encode('utf-8')).hexdigest()[:20]]
+    last = None
+    try:
+        with open(LIGHTING_HISTORY_PATH + '.started', encoding='utf-8', errors='replace') as f:
+            for line in f:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(row, list) and len(row) == 5 and row[:3] == key:
+                    last = row
+    except OSError:
+        return False
+    if not last:
+        return False
+    if last[3] is None:
+        return status == 'draft' and time.time() - last[4] < 7200
+    return str(last[3]) == str(pid)
+
+
+def _light_is_own_product(store, pid, mark, rows=None, handle='', status=''):
+    """Did THIS portal make product `pid` from the same page? Then finding it is a
+    retry, not a name clash."""
+    if not mark:
+        return False
+    if _LIGHT_RECENT.get((store, str(pid))) == mark:
+        return True
+    if handle and _light_started_here(store, handle, mark, pid, status):
+        return True
+    for h in (rows if rows is not None else _light_history_rows()):
+        if h.get('store') == store and str(h.get('product_id')) == str(pid) \
+                and _light_source_mark(h.get('source_url'), h.get('source_title')) == mark:
+            return True
+    return False
+
+
+def _light_published_before(mark, rows):
+    """Lamps made from this page earlier: [{store, name, date, admin_url, product_id}]."""
+    if not mark:
+        return []
+    seen, out = set(), []
+    for h in reversed(rows):
+        key = (h.get('store'), str(h.get('product_id')))
+        if key in seen or _light_source_mark(h.get('source_url'), h.get('source_title')) != mark:
+            continue
+        seen.add(key)
+        out.append({'store': h.get('store'), 'name': str(h.get('product_name') or ''),
+                    'date': str(h.get('timestamp') or '')[:10], 'admin_url': str(h.get('product_url') or ''),
+                    'product_id': h.get('product_id')})
+    return out[:12]
+
+
+_LIGHT_COUNT_VALUE_RES = (
+    re.compile(r'^\s*(?:buy|koop|kaufe?n?|achetez)\b.{0,20}\d', re.I),
+    re.compile(r'^\s*\d{1,2}\s*\+\s*\d{1,2}\b(?!\s*(?:cm|mm|w|v|k)\b)', re.I),
+    re.compile(r'^\s*\d{1,2}\s*x(?:\s*$|\s+[^\W\d_])', re.I),
+    re.compile(r'^\s*(?:set|pack|paket|kit|bundle|bundel)\s*(?:of|van|mit|à|de)\s*\d{1,2}\b(?!\s*(?:cm|mm|w|v|k)\b)', re.I),
+)
+
+
+def _light_is_count_value(value):
+    """'2 Pack', '3 stuks', '1x Bäumlein', 'Buy 2 get 1 free': a number of pieces,
+    not a kind of lamp."""
+    raw = str(value or '').strip()
+    if re.search(r'\d\s*[x×]\s*\d|\d\s*(?:cm|mm|meter|watt|w|v|k|lumen|inch)\b|["”″]', raw, re.I):
+        return False
+    if _LIGHT_QTY_RE.match(_light_norm(raw)):
+        return True
+    return any(rx.search(raw) for rx in _LIGHT_COUNT_VALUE_RES)
+
+
+def _light_option_question(option_name, option_values):
+    """Why these variants should not be variants ('' = fine). Every variant gets the
+    same price here, so "4 pack" would cost as much as one lamp."""
+    vals = [v for v in option_values if str(v).strip()]
+    if len(vals) < 2 or not all(_light_is_count_value(v) for v in vals):
+        return ''
+    return (f'"{option_name or "This option"}" ({", ".join(vals[:6])}) is a number of pieces. As variants they would all '
+            'get the same price. Use the bundle instead and take these variants out.')
+
+
+def _light_bundle_clean(raw):
+    """(bundle, problem). bundle = {'source', 'tiers'}, or None = no bundle."""
+    if not raw:
+        return None, ''
+    if not isinstance(raw, dict) or not isinstance(raw.get('tiers'), list):
+        return None, 'The bundle could not be read. Pick it again.'
+    rows = {}
+    for t in raw['tiers'][:20]:
+        t = t if isinstance(t, dict) else {}
+        q, p = t.get('qty'), t.get('pct')
+        if isinstance(q, bool) or not isinstance(q, int) or not 1 <= q <= LIGHT_BUNDLE_MAX_QTY:
+            return None, f'A bundle row needs 1 to {LIGHT_BUNDLE_MAX_QTY} pieces.'
+        if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p <= LIGHT_BUNDLE_MAX_PCT:
+            return None, f'A bundle row needs a discount from 0 to {LIGHT_BUNDLE_MAX_PCT}%.'
+        if q in rows:
+            return None, f'{q}x is in the bundle twice.'
+        p = round(float(p), 1)
+        rows[q] = {'qty': q, 'pct': int(p) if p == int(p) else p,
+                   'badge': t.get('badge') is True, 'preselect': t.get('preselect') is True}
+    if len(rows) < 2:
+        return None, 'A bundle needs at least two rows.'
+    if not any(r['pct'] > 0 for r in rows.values()):
+        return None, 'No row of the bundle has a discount.'
+    out, used = [], set()
+    for q in sorted(rows):
+        row = {'qty': q, 'pct': rows[q]['pct']}
+        for flag in ('badge', 'preselect'):
+            if rows[q][flag] and flag not in used:      # one row at most
+                used.add(flag)
+                row[flag] = True
+        out.append(row)
+    return {'source': 'competitor' if raw.get('source') == 'competitor' else 'own', 'tiers': out}, ''
+
+
+def _light_bundle_recipe(store, bundle, pid, title, handle, price):
+    """What the deal in Kaching must be. Never a web address or a purchase price."""
+    return {'v': 1, 'store': store, 'product_gid': f'gid://shopify/Product/{pid}', 'title': title, 'handle': handle,
+            'source': bundle['source'], 'discount_name': _LIGHT_DISCOUNT_NAME.get(store, ''), 'block_title': '',
+            'price': price, 'tiers': bundle['tiers'],
+            'created': datetime.datetime.utcnow().strftime('%Y-%m-%dT%H:%M:%SZ')}
+
+
+def _light_gql(store, hdrs, query, variables, timeout=20):
+    """(data, '') or (None, why)."""
+    try:
+        r = _shopify_call('post', shopify_url(store, 'graphql.json'), hdrs,
+                          json={'query': query, 'variables': variables}, timeout=timeout, _max_retries=2)
+        body = r.json() if r.status_code == 200 else {}
+    except Exception as e:
+        return None, type(e).__name__
+    if r.status_code != 200:
+        return None, f'HTTP {r.status_code}'
+    if body.get('errors'):
+        return None, str(body['errors'])[:140]
+    return body.get('data') or {}, ''
+
+
+def _light_save_recipe(store, recipe, hdrs):
+    """Store the recipe on the product. '' = saved, else why not."""
+    q = ('mutation($m:[MetafieldsSetInput!]!){ metafieldsSet(metafields:$m){ metafields{ id } userErrors{ message } } }')
+    data, err = _light_gql(store, hdrs, q, {'m': [{
+        'ownerId': recipe['product_gid'], 'namespace': 'tls_portal', 'key': 'kaching_recipe', 'type': 'json',
+        'value': json.dumps(recipe, ensure_ascii=False)}]})
+    if err:
+        return err
+    res = data.get('metafieldsSet') or {}
+    if res.get('userErrors'):
+        return '; '.join(str(u.get('message')) for u in res['userErrors'])[:140]
+    return '' if res.get('metafields') else 'Shopify did not confirm it'
+
+
+def _light_layout_exists(store, layout, hdrs):
+    """Is this layout in the live theme? True / False, or None when it could not be
+    checked (never a 'no')."""
+    key = (store, layout)
+    hit = _LIGHT_LAYOUT_CACHE.get(key)
+    if hit and time.time() - hit[0] < _LIGHT_LAYOUT_TTL:
+        return hit[1]
+    q = ('query($f:[String!]){ themes(first:1, roles:[MAIN]){ nodes{ files(filenames:$f, first:2){ nodes{ filename } } } } }')
+    data, err = _light_gql(store, hdrs, q, {'f': [f'templates/product.{layout}.json', f'templates/product.{layout}.liquid']},
+                           timeout=15)
+    try:
+        files = data['themes']['nodes'][0]['files']['nodes'] if not err else None
+    except (KeyError, IndexError, TypeError):
+        files = None
+    if files is None:
+        return None
+    _LIGHT_LAYOUT_CACHE[key] = (time.time(), bool(files))
+    return bool(files)
+
+
+def _light_layout_for(store, with_bundle, hdrs):
+    """(layout, warning). '' = the theme's normal product page."""
+    layout = _LIGHT_LAYOUTS.get(store, '')
+    if not layout or not (with_bundle or store in _LIGHT_LAYOUT_ALWAYS):
+        return '', ''
+    if _light_layout_exists(store, layout, hdrs) is False:
+        return '', (f'the layout "{layout}" is not in the live theme, so this lamp has the normal product page')
+    return layout, ''
+
+
+def _light_set_category(store, pid, family, hdrs):
+    """'' = set, else why not."""
+    code = _LIGHT_CATEGORY.get(family, _LIGHT_CATEGORY_DEFAULT)
+    q = 'mutation($i:ProductInput!){ productUpdate(input:$i){ product{ id category{ id } } userErrors{ message } } }'
+    data, err = _light_gql(store, hdrs, q, {'i': {'id': f'gid://shopify/Product/{pid}',
+                                                  'category': f'gid://shopify/TaxonomyCategory/{code}'}})
+    if err:
+        return err
+    res = data.get('productUpdate') or {}
+    if res.get('userErrors'):
+        return '; '.join(str(u.get('message')) for u in res['userErrors'])[:140]
+    return '' if ((res.get('product') or {}).get('category') or {}).get('id') else 'Shopify did not confirm it'
+
+
+def _light_collections_for(store, name, brief):
+    """Handles of the hand-filled menu collections this lamp belongs in."""
+    prefix = _light_name_parts(name)[0]
+    if prefix:
+        return list(_LIGHT_HAND_COLLECTIONS.get(prefix, {}).get(store, ()))
+    brief = brief if isinstance(brief, dict) else {}
+    if store in ('nl', 'com') and str(brief.get('power') or '').lower() in ('mains', 'socket'):
+        return list(_LIGHT_WIRED_COLLECTIONS.get(brief.get('family'), ()))
+    return []
+
+
+def _light_seo_title(ptype, name):
+    """'Oplaadbare tafellamp - AMBIENTIFY Velora', at most 60 characters."""
+    full = f'{ptype} - {name}' if ptype else name
+    return full if len(full) <= 60 else name[:60]
+
+
+def _light_publish_ctx(data):
+    """(ctx, '') or (None, why): the request in one shape, nothing written."""
+    stores = [s for s in (data.get('stores') or []) if s in LIGHT_TOKENS]
+    if not stores:
+        return None, 'No lighting store selected/configured. Check /api/lighting/status.'
+    base_name = ' '.join(str(data.get('product_name') or '').split())
+    if not base_name:
+        return None, 'product_name is required'
+    per_name = data.get('product_names') if isinstance(data.get('product_names'), dict) else {}
+    types = _light_typed_types(data)
+    ptype = ' '.join(str(data.get('product_type') or '').split())[:80]
+    # A store whose box is empty gets the same lamp from the word table, never
+    # another language's word. An older page sends one word for all stores.
+    st0 = next(iter(types), '')
+    known = _light_types_from_word(types[st0], st0) if st0 else _light_types_from_word(ptype)
+    row = (known or {}).get('types') or ({_light_word_lang(ptype): ptype} if ptype and not st0 else {})
+    bundle, problem = _light_bundle_clean(data.get('bundle'))
+    brief = _light_brief_as_typed(data.get('brief'), types or {'nl': ptype})
+    # The word of a store decides what kind of lamp it is there; how it is powered is
+    # the same everywhere ('Bedrade tafellamp', 'Table lamp').
+    briefs = {s: _light_brief_as_typed(brief, {s: types[s]}) if types.get(s) else brief for s in stores}
+    content = data.get('content') if isinstance(data.get('content'), dict) else {}
+    ctx = {
+        'stores': stores, 'base_name': base_name,
+        'names': {s: ' '.join(str(per_name.get(s) or '').split()) or base_name for s in stores},
+        'types': {s: types.get(s) or row.get(s) or '' for s in stores} if types else {s: ptype for s in stores},
+        # For Google and the photos: a word in the language of the store, or no word.
+        'seo_types': {s: types.get(s) or row.get(s) or '' for s in stores},
+        'product_type': ptype, 'briefs': briefs, 'content': content,
+        'option_name': str(data.get('option_name') or '').strip(),
+        'option_values': [str(v).strip() for v in (data.get('option_values') or []) if str(v).strip()],
+        # The option's words per market (Kleur/Zwart · Farbe/Schwarz · Color/Black).
+        # The import shows them and lets the operator edit them; the server
+        # translates itself for any market the request does not cover.
+        'option_i18n': data.get('option_i18n') if isinstance(data.get('option_i18n'), dict) else {},
+        'images': data.get('images') or [], 'images_by_value': data.get('images_by_value') or {},
+        'tags': [t for t in (data.get('tags') or []) if str(t).strip()],
+        'activate': bool(data.get('activate')), 'kaching': bool(data.get('kaching')),
+        'legacy_collection': str(data.get('bundle_collection') or '').strip(),
+        'legacy_layout': str(data.get('template_suffix') or '').strip(),
+        'source_url': str(data.get('source_url') or '').strip(),
+        'source_title': str(data.get('product_title') or '').strip(),
+        'price_raw': data.get('price'), 'compare_at': _publish_clean_money(data.get('compare_at_price')),
+        'bundle': bundle, 'bundle_problem': problem,
+        'bundle_off': 'bundle' in data and not data.get('bundle'),
+        # The real text against the real source. What generate checked says nothing
+        # about a text that was edited afterwards or came from an old draft.
+        'claim_report': _light_claim_report(data, {st: c for st, c in content.items() if st in stores}),
+        'ack_claims': bool(data.get('ack_claims')), 'ack_option': bool(data.get('ack_option')),
+    }
+    ctx['mark'] = _light_source_mark(ctx['source_url'], ctx['source_title'])
+    ctx['option_question'] = _light_option_question(ctx['option_name'], ctx['option_values'])
+    cache, lock = {}, threading.Lock()
+
+    def computed():
+        with lock:
+            if 'v' not in cache:
+                cache['v'] = _light_option_i18n(ctx['option_name'], ctx['option_values'])
+            return cache['v']
+    ctx['opt_computed'] = computed
+    return ctx, ''
+
+
+def _light_admin_url(store, pid):
+    shop = _shop_entry(store).get('shop', '')
+    return f'https://{shop}/admin/products/{pid}' if shop and pid else ''
+
+
+def _light_publish_lookup(ctx, rows):
+    """Per store: is the web address free? {store: {name, handle, state, existing?, error?}}
+    state: new | retry (our own lamp from this page) | taken | unknown (not checked)."""
+    out = {}
+
+    def one(store):
+        name = ctx['names'][store]
+        row = {'name': name, 'handle': _light_slug(name), 'state': 'unknown'}
+        look(store, row)
+        out[store] = row                                # only a finished answer counts
+
+    def look(store, row):
+        hdrs = shopify_headers(store)
+        if not hdrs.get('X-Shopify-Access-Token'):
+            row['error'] = f'No usable token for {store} (DE mints one per run — check the app credentials).'
+            return
+        if not row['handle']:
+            row['error'] = 'This name has no letters for a web address.'
+            return
+        try:
+            want = row['handle']
+            existing = _find_product_by_handle(store, want, hdrs)
+            if not existing:
+                # A lamp can have this name at another address (measured: 31 of 112 on
+                # .com). A second lamp with the same name is a mix-up in the shop. A fresh
+                # list: a lamp that was deleted a moment ago is not 'taken'.
+                existing = next((p for p in _light_catalog(store, 0) if _light_slug(p['title']) == want), None)
+                row['handle'] = (existing or {}).get('handle') or want
+        except HandleCheckFailed as e:
+            # Fail closed: nothing is created when we could not look.
+            row['error'] = f'{e}. Nothing was created -- retry.'
+            row['verify_failed'] = True
+            return
+        except Exception as e:
+            row['error'] = f'could not check the name: {type(e).__name__}. Nothing was created -- retry.'
+            row['verify_failed'] = True
+            return
+        if not existing:
+            row['state'] = 'new'
+            return
+        row['existing'] = existing
+        row['state'] = 'retry' if _light_is_own_product(store, existing.get('id'), ctx['mark'], rows, want,
+                                                        existing.get('status')) else 'taken'
+
+    threads = [threading.Thread(target=one, args=(s,), daemon=True) for s in ctx['stores']]
+    for t in threads:
+        t.start()
+    until = time.time() + LIGHT_LOOKUP_SECONDS
+    for t in threads:
+        t.join(max(0.1, until - time.time()))
+    done = dict(out)                                    # what comes later changes nothing any more
+    return {s: done.get(s) or {'name': ctx['names'][s], 'handle': _light_slug(ctx['names'][s]), 'state': 'unknown',
+                               'error': 'no answer from this store. Nothing was created -- retry.', 'verify_failed': True}
+            for s in ctx['stores']}
+
+
+def _light_names_taken(look):
+    return {st: {'name': r['name'], 'status': (r['existing'] or {}).get('status') or '',
+                 'admin_url': _light_admin_url(st, (r['existing'] or {}).get('id'))}
+            for st, r in look.items() if r['state'] == 'taken'}
+
+
+@app.route('/api/lighting/publish_check', methods=['POST'])
+@require_droplet_token
+def api_lighting_publish_check():
+    """Everything there is to ask before publishing, in one answer. Same body as
+    /api/lighting/publish. WRITES NOTHING. Its own address on purpose: a server that
+    does not know it yet answers 404 instead of publishing."""
+    data = request.get_json(silent=True) or {}
+    ctx, why = _light_publish_ctx(data)
+    if ctx is None:
+        return jsonify({'success': False, 'error': why}), 400
+    rows = _light_history_rows()
+    look = _light_publish_lookup(ctx, rows)
+    mine = {(st, str((r.get('existing') or {}).get('id'))) for st, r in look.items() if r['state'] == 'retry'}
+    return jsonify({
+        'success': True, 'check': True,
+        'claim_report': ctx['claim_report'], 'option_ack': ctx['option_question'],
+        'name_taken': _light_names_taken(look), 'bundle_problem': ctx['bundle_problem'],
+        'stores': {st: {k: r[k] for k in ('name', 'handle', 'state', 'error') if r.get(k)} for st, r in look.items()},
+        'published_before': [b for b in _light_published_before(ctx['mark'], rows)
+                             if (b['store'], str(b['product_id'])) not in mine],
+    })
+
+
 @app.route('/api/lighting/publish', methods=['POST'])
 @require_droplet_token
 def api_lighting_publish():
     """Publish ONE lamp to one or more lighting stores. Body:
-      { stores:['nl','de','com'], product_name, product_type, source_url,
+      { stores:['nl','de','com'], product_name, product_names?:{store: name},
+        product_type, product_types?:{store: type}, source_url,
         option_name:'Kleur', option_values:['Zwart','Goud'],   # [] = single variant
         price, compare_at_price, images:[url], images_by_value:{value:[url]},
         content:{ nl:{description, meta_description, m_title_specs}, ... },
-        source_text, product_title, brief,   # bron voor de spec-gate
-        ack_claims:false,                    # true = publiceer ondanks waarschuwing
-        tags:[],
-        kaching:true,                        # zet het custom producttemplate
-        bundle_collection:'handle',          # DIT is wat de bundel aanstuurt
-        activate:false }
+        source_text, product_title, brief,   # what the spec check holds the copy against
+        bundle:{source:'own'|'competitor', tiers:[{qty,pct,badge?,preselect?}]} | null,
+        ack_claims:false, ack_option:false,  # the operator answered the question
+        tags:[], activate:false }
     One Shopify product per store (NOT one per colour — that's the Vionna model).
     Never touches the fashion stores: store keys are resolved from LIGHT_TOKENS.
-    """
+
+    A question to the operator is never an error code (a 409 was thrown away by the
+    dashboard, so "publish anyway" could never appear — venek, 2026-12-02): status
+    200, success false, and nothing is written in any store."""
     data = request.json or {}
-    stores = [s for s in (data.get('stores') or []) if s in LIGHT_TOKENS]
-    if not stores:
-        return jsonify({'success': False,
-                        'error': 'No lighting store selected/configured. '
-                                 'Check /api/lighting/status.'}), 400
-    product_name = (data.get('product_name') or '').strip()
-    if not product_name:
-        return jsonify({'success': False, 'error': 'product_name is required'}), 400
-
-    option_name   = (data.get('option_name') or '').strip()
-    option_values = [str(v).strip() for v in (data.get('option_values') or []) if str(v).strip()]
-    # The option's words per market (Kleur/Zwart · Farbe/Schwarz · Color/Black).
-    # The import shows and lets the operator edit them; the server translates
-    # itself for any market the request does not cover (one call, cached).
-    option_i18n   = data.get('option_i18n') if isinstance(data.get('option_i18n'), dict) else {}
-    _opt_cache    = {}
-
-    def _opt_computed():
-        if 'v' not in _opt_cache:
-            _opt_cache['v'] = _light_option_i18n(option_name, option_values)
-        return _opt_cache['v']
-    images        = data.get('images') or []
-    images_by_val = data.get('images_by_value') or {}
-    content       = data.get('content') or {}
-    tags          = [t for t in (data.get('tags') or []) if str(t).strip()]
-    activate      = bool(data.get('activate'))
-    kaching       = bool(data.get('kaching'))
-    source_url    = (data.get('source_url') or '').strip()
-    product_type  = (data.get('product_type') or '').strip()
-    compare_at    = _publish_clean_money(data.get('compare_at_price'))
-
-    # SPEC-GATE, server-side. De check bij het genereren zegt niets over de tekst
-    # die nu écht gepubliceerd wordt: die kan handmatig bewerkt zijn of uit een
-    # oud concept komen. Hercontroleer de echte tekst tegen de echte bron.
-    # Warn-never-block: ack_claims=true publiceert alsnog, maar het oordeel gaat
-    # mee het logboek in.
-    #
-    # Status 200, never an error code: this is a QUESTION to the operator. It was
-    # a 409, the dashboard's API helper throws on every error code, so "publish
-    # anyway" could never appear and the lamp could not be published at all
-    # (venek, 2026-12-02).
-    claim_report = _light_claim_report(data, {st: c for st, c in content.items() if st in stores})
-    if claim_report and not bool(data.get('ack_claims')):
+    ctx, why = _light_publish_ctx(data)
+    if ctx is None:
+        return jsonify({'success': False, 'error': why}), 400
+    if ctx['bundle_problem']:
+        return jsonify({'success': False, 'results': {}, 'bundle_problem': ctx['bundle_problem'],
+                        'error': ctx['bundle_problem']})
+    # (A page from before v1.332 has no button for this question; it sends no product_types.)
+    if ctx['option_question'] and not ctx['ack_option'] and data.get('product_types') is not None:
+        return jsonify({'success': False, 'results': {}, 'needs_option_ack': True,
+                        'option_why': ctx['option_question'], 'error': ctx['option_question']})
+    report = ctx['claim_report']
+    if report and not ctx['ack_claims']:
+        specs = any(v['unverified'] or v['conflicting'] for v in report.values())
         return jsonify({
             'success': False,
             'needs_claim_ack': True,
-            'claim_report': claim_report,
+            'claim_report': report,
             'results': {},
-            'error': ('Please check: the copy states specs the competitor never does'
-                      + (' — and some the source CONTRADICTS'
-                         if any(v['conflicting'] for v in claim_report.values()) else '')
-                      + '. Press "I checked it — publish" to go ahead.'),
+            'error': (('Please check: the copy states specs the competitor never does'
+                       + (' — and some the source CONTRADICTS'
+                          if any(v['conflicting'] for v in report.values()) else ''))
+                      if specs else "Please check: the copy has a name of the other shop in it")
+                     + '. Press "I checked it — publish" to go ahead.',
         })
+    rows = _light_history_rows()
+    look = _light_publish_lookup(ctx, rows)
+    taken = _light_names_taken(look)
+    if taken:
+        return jsonify({'success': False, 'results': {}, 'name_taken': taken,
+                        'error': 'This name is already used by another lamp: '
+                                 + ', '.join(f'{v["name"]} ({st})' for st, v in taken.items())
+                                 + '. Choose another name. Nothing was published.'})
 
-    results = {}
-    for store in stores:
-        hdrs = shopify_headers(store)
-        if not hdrs.get('X-Shopify-Access-Token'):
-            results[store] = {'error': f'No usable token for {store} '
-                                       '(DE mints one per run — check the app credentials).'}
-            continue
-        base = shopify_url(store, '')
-        price = _light_price(store, data.get('price'))
-        if price is None:
-            results[store] = {'error': f'Invalid price {data.get("price")!r}'}
-            continue
-
-        handle = _light_slug(product_name)          # geen kleur-segment: 1 product per lamp
-        try:
-            existing = _find_product_by_handle(store, handle, hdrs)
-        except HandleCheckFailed as e:
-            # Fail closed: niets aanmaken als we niet konden controleren.
-            results[store] = {'error': f'{e}. Nothing was created -- retry.', 'verify_failed': True}
-            continue
-        if existing:
-            # Zelfde idempotency-gedachte als fashion: nooit een Shopify-gesuffixte
-            # duplicate maken bij een retry/dubbelklik. Wél: alle verkoopkanalen
-            # aan (idempotent), zodat een eerder halve publicatie alsnog compleet is.
-            try:
-                ch_on, ch_err = _publish_to_all_channels(store, existing.get('id'), hdrs)
-            except Exception as e:
-                ch_on, ch_err = [], [str(e)]
-            results[store] = {'product_id': existing.get('id'), 'reused': True,
-                              'status': existing.get('status'),
-                              'admin_url': f"https://{_shop_entry(store).get('shop','')}"
-                                           f"/admin/products/{existing.get('id')}",
-                              'channels': ch_on,
-                              'metafield_errors': [f'sales channel {e}' for e in ch_err]}
-            continue
-
-        c = content.get(store) or {}
-        body_html = _publish_to_html(_md_strip(c.get('description') or ''), bold_leadin=True)
-        opt_name_s, opt_vals_s = (_light_option_for_store(option_i18n, _opt_computed, option_name,
-                                                          option_values, store)
-                                  if option_values else (option_name, []))
-        src_by_local = dict(zip(opt_vals_s, option_values))     # local word → source word (photos)
-        # taxable=False: the lighting catalogues charge no tax on their products
-        # (97% of the live variants, measured 2026-09-28); Shopify's default is
-        # True, so every portal product had "charge tax" on (venek, 2026-09-28).
-        # The SKU keeps the SOURCE value: the same item carries the same SKU in
-        # all three stores.
-        variants = ([{'option1': lv, 'price': price, 'compare_at_price': compare_at,
-                      'sku': _light_make_sku(product_name, v), 'taxable': False,
-                      'inventory_management': None} for v, lv in zip(option_values, opt_vals_s)]
-                    if option_values else
-                    [{'price': price, 'compare_at_price': compare_at,
-                      'sku': _light_make_sku(product_name, ''), 'taxable': False,
-                      'inventory_management': None}])
-        payload = {'product': {
-            'title': product_name,
-            'handle': handle,
-            'body_html': body_html,
-            'product_type': product_type,
-            'tags': tags,
-            'status': 'draft',
-            'variants': variants,
-        }}
-        if option_values:
-            payload['product']['options'] = [{'name': opt_name_s or option_name or 'Kleur',
-                                              'values': opt_vals_s}]
-        if kaching:
-            # Kaching Bundles heeft GEEN API. LET OP (gemeten 2026-07-16): het
-            # producttemplate stuurt de bundel NIET aan — de app-embed injecteert
-            # het blok op elke productpagina, ongeacht template. Of er een bundel
-            # VERSCHIJNT hangt puur aan de deal-selectie in de Kaching-app
-            # (blockVisibility 'selected-products' -> alleen aangevinkte producten;
-            # zet 'm op een COLLECTIE en alles in die collectie erft de bundel).
-            # Het template zetten is dus alleen zinvol als je bewust een custom
-            # productpagina wilt; het is geen bundel-schakelaar.
-            payload['product']['template_suffix'] = data.get('template_suffix') or 'kaching-standaard'
-
-        r = req.post(f'{base}products.json', headers=hdrs, json=payload, timeout=45)
-        if r.status_code not in (200, 201):
-            results[store] = {'error': f'create failed ({r.status_code}): {r.text[:200]}'}
-            continue
-        prod = r.json()['product']
-        pid  = prod['id']
-
-        # Afbeeldingen: dezelfde bewezen transport-route als fashion (base64 per
-        # stuk — concurrent-URL's kunnen verlopen voordat Shopify ze ophaalt),
-        # maar we uploaden PER FOTO zodat we het Shopify-id exact aan zijn
-        # bron-URL kunnen knopen. Bestandsnaam-matching is hier eerder de
-        # variant-foto's gaan verwisselen (kleur staat achteraan de naam, en de
-        # eerste 40 tekens zijn identiek voor '..._warm_wit' en '..._warm_zwart').
-        mf_errors = []
-        url_to_img_id = {}
-        uploaded_n = 0
-        wanted_imgs = [u for u in (images or []) if isinstance(u, str) and u.startswith('http')]
-        if len(wanted_imgs) > LIGHT_MAX_IMAGES:
-            # Nooit stil afkappen: zeg wat er niet mee ging.
-            mf_errors.append(f'images: only the first {LIGHT_MAX_IMAGES} of '
-                             f'{len(wanted_imgs)} photos were uploaded (Shopify cap)')
-            wanted_imgs = wanted_imgs[:LIGHT_MAX_IMAGES]
-        for u in wanted_imgs:
-            # plan #8: dezelfde stille route als fashion. `uploaded_n` telt hier
-            # bewust nog steeds een {'src': ...}-terugval mee (Shopify KAN hem
-            # alsnog ophalen) — maar de reden staat er nu bij, zodat een foto
-            # die het niet haalt niet meer als schoon succes wegloopt.
-            img_report = _new_image_report()
-            payload_img = _build_image_payload([u], max_images=1, report=img_report)
-            if not payload_img:
-                mf_errors.append(f'image skipped (unreadable): {_safe_image_ref(u)}')
+    with _LIGHT_BUSY_LOCK:
+        _LIGHT_BUSY['n'] += 1
+    try:
+        results = {}
+        for store in ctx['stores']:
+            row = look[store]
+            if row['state'] == 'unknown':
+                results[store] = {k: v for k, v in (('error', row.get('error')), ('verify_failed', row.get('verify_failed')))
+                                  if v}
                 continue
-            got = _attach_images_one_by_one(store, pid, payload_img, hdrs, report=img_report)
-            got_id = (got[0] or {}).get('id') if got else None
-            mf_errors.extend(img_report['errors'])
-            if got_id:
-                url_to_img_id[u] = got_id
-                uploaded_n += 1
-            else:
-                mf_errors.append(f'image upload failed: {_safe_image_ref(u)}')
-        uploaded = uploaded_n
-
-        # Per-variant foto's. Alleen een EXACTE match telt; kunnen we een variant
-        # niet koppelen, dan krijgt hij geen eigen foto (Shopify toont dan de
-        # hoofdfoto) en zeggen we dat — nooit stil foto #1 erop plakken.
-        unlinked = []
-        for var in prod.get('variants', []):
-            val = var.get('option1')
-            if not val:
+            key = (store, row['handle'])
+            with _LIGHT_BUSY_LOCK:
+                running = key in _LIGHT_CREATING
+                _LIGHT_CREATING.add(key)
+            if running:
+                results[store] = {'error': 'This lamp is being published right now. Wait a minute and look again.'}
                 continue
-            src_val = src_by_local.get(val, val)   # photos are keyed on the SOURCE word
-            wanted = [w for w in (images_by_val.get(src_val) or []) if w in url_to_img_id]
-            if not wanted:
-                if images_by_val.get(src_val):
-                    unlinked.append(val)      # foto bestond, maar is niet geüpload/geselecteerd
-                continue
-            img_id = url_to_img_id[wanted[0]]
             try:
-                vr = req.put(shopify_url(store, f'variants/{var["id"]}.json'), headers=hdrs,
-                             json={'variant': {'id': var['id'], 'image_id': img_id}}, timeout=20)
-                if vr.status_code not in (200, 201):
-                    mf_errors.append(f'variant photo {val}: {vr.status_code} {vr.text[:80]}')
+                # Two presses at the same moment both saw a free address: look again
+                # now that no other press can be creating it.
+                if row['state'] == 'new' and _LIGHT_RECENT.get(('made', store, row['handle'])):
+                    row = _light_publish_lookup({**ctx, 'stores': [store]}, rows)[store]
+                    if row['state'] in ('unknown', 'taken'):
+                        results[store] = {'error': row.get('error') or f'The name {row["name"]} was just taken.'}
+                        continue
+                if row['state'] == 'retry':
+                    results[store] = _light_publish_again(store, ctx, row)
+                else:
+                    results[store] = _light_publish_store(store, ctx, row)
             except Exception as e:
-                mf_errors.append(f'variant photo {val}: {e}')
-        if unlinked:
-            mf_errors.append('no own photo linked for: ' + ', '.join(unlinked[:6])
-                             + ' (they show the main photo)')
-        # m_title_specs is op de lighting-store een rich_text_field (bij Vionna
-        # multi_line) — schrijf de juiste vorm, met fallback op platte tekst.
-        mts = _md_strip(c.get('m_title_specs') or '').strip()      # no markdown, no emoji
-        if mts:
-            rich = _rich_text_value(mts)
-            ok = False
-            # NL defines it as rich_text_field, DE and .com as single_line_text_field
-            # (measured 2026-09-28: DE failed "both rich_text and plain" on every lamp).
-            one_line = ' '.join(mts.split())[:255]
-            for mf in ({'namespace': 'custom', 'key': 'm_title_specs',
-                        'value': rich, 'type': 'rich_text_field'},
-                       {'namespace': 'custom', 'key': 'm_title_specs',
-                        'value': one_line, 'type': 'single_line_text_field'},
-                       {'namespace': 'custom', 'key': 'm_title_specs',
-                        'value': mts, 'type': 'multi_line_text_field'}):
-                try:
-                    rr = req.post(shopify_url(store, f'products/{pid}/metafields.json'),
-                                  headers=hdrs, json={'metafield': mf}, timeout=20)
-                    if rr.status_code in (200, 201):
-                        ok = True
-                        break
-                except Exception as e:
-                    print(f'[lighting] m_title_specs error: {e}')
-            if not ok:
-                mf_errors.append('m_title_specs: rich_text, single_line and multi_line all failed')
-        meta_desc = _md_strip(c.get('meta_description') or '').strip()   # no markdown, no emoji
-        if meta_desc:
-            try:
-                rr = req.post(shopify_url(store, f'products/{pid}/metafields.json'), headers=hdrs,
-                              json={'metafield': {'namespace': 'global', 'key': 'description_tag',
-                                                  'value': meta_desc,
-                                                  'type': 'single_line_text_field'}}, timeout=20)
-                if rr.status_code not in (200, 201):
-                    mf_errors.append(f'description_tag: {rr.text[:100]}')
-            except Exception as e:
-                mf_errors.append(f'description_tag: {e}')
-
-        # Bundel-collectie (Kaching richt zijn deal daarop) — optioneel.
-        coll_handle = (data.get('bundle_collection') or '').strip()
-        if kaching and coll_handle:
-            cid = _light_collection_id(store, coll_handle, hdrs)
-            if cid:
-                try:
-                    req.post(f'{base}collects.json', headers=hdrs,
-                             json={'collect': {'product_id': pid, 'collection_id': cid}}, timeout=20)
-                except Exception as e:
-                    mf_errors.append(f'bundle collection: {e}')
-            else:
-                mf_errors.append(f'bundle collection {coll_handle!r} not found on {store}')
-
-        # ALLE verkoopkanalen (Online Store, Shop, Google & YouTube, Facebook &
-        # Instagram, TikTok, Pinterest, POS…) — venek, 2026-09-25.
-        channels_on = []
-        try:
-            channels_on, ch_err = _publish_to_all_channels(store, pid, hdrs)
-            for err in ch_err:
-                mf_errors.append(f'sales channel {err}')
-        except Exception as e:
-            mf_errors.append(f'sales channels: {e}')
-
-        activated = False
-        if activate:
-            try:
-                ar = req.put(shopify_url(store, f'products/{pid}.json'), headers=hdrs,
-                             json={'product': {'id': pid, 'status': 'active'}}, timeout=20)
-                activated = ar.status_code in (200, 201)
-                if not activated:
-                    mf_errors.append(f'activate failed: {ar.text[:100]}')
-            except Exception as e:
-                mf_errors.append(f'activate failed: {e}')
-
-        shop_dom = _shop_entry(store).get('shop', '')
-        results[store] = {'product_id': pid, 'handle': handle,
-                          'admin_url': f'https://{shop_dom}/admin/products/{pid}' if shop_dom else '',
-                          'images': uploaded, 'variants': len(prod.get('variants', [])),
-                          'activated': activated, 'channels': channels_on,
-                          'metafield_errors': mf_errors}
-
-        # ► Eigen logboek. NOOIT publish_history.jsonl: dat is tevens het
-        #   fashion-concurrentregister (_known_comp_data) + blog-gap-bron.
-        _append_history({
-            'store': store, 'product_name': product_name, 'product_id': pid,
-            'product_url': results[store]['admin_url'], 'source_url': source_url,
-            'image_count': uploaded, 'metafield_errors': mf_errors,
-            'product_type': product_type or None,
-            'option_name': (opt_name_s if option_values else option_name) or None,
-            'option_values': opt_vals_s if option_values else [],
-            'option_source': {'name': option_name, 'values': option_values} if option_values else None,
-            'kaching': kaching, 'published_live': activated,
-            # Wat de operator wist op het moment van publiceren.
-            'claim_report': claim_report.get(store) or None,
-            'claims_acknowledged': bool(claim_report.get(store)) and bool(data.get('ack_claims')),
-        }, portal=PORTAL_HOME_DECOR)
+                print(f'[lighting] publish {store} failed: {type(e).__name__}: {str(e)[:200]}')
+                results[store] = {'error': f'Publishing stopped: {type(e).__name__}. Press Publish again: what is already '
+                                           'there is used, nothing is made twice.'}
+            finally:
+                with _LIGHT_BUSY_LOCK:
+                    _LIGHT_CREATING.discard(key)
+    finally:
+        with _LIGHT_BUSY_LOCK:
+            _LIGHT_BUSY['n'] -= 1
 
     ok = any('product_id' in v for v in results.values())
-    return jsonify({'success': ok, 'results': results}), (200 if ok else 500)
+    body = {'success': ok, 'results': results}
+    if not ok:
+        body['error'] = '; '.join(f'{st}: {v.get("error")}' for st, v in results.items() if v.get('error'))[:400]
+    return jsonify(body)
+
+
+def _light_publish_again(store, ctx, row):
+    """The lamp is already there, made by an earlier press. Never a second one. The
+    sales channels, the bundle recipe and 'live' are completed; a lamp whose first
+    press stopped halfway is finished; the rest stays as it is."""
+    hdrs = shopify_headers(store)
+    pid = row['existing'].get('id')
+    try:
+        r = req.get(shopify_url(store, f'products/{pid}.json'), headers=hdrs, timeout=20)
+        now = r.json().get('product') if r.status_code == 200 else None
+    except Exception:
+        now = None
+    if not isinstance(now, dict) or not now.get('id'):
+        return {'error': 'This lamp is already in the store, but it could not be read just now. Nothing was changed -- retry.'}
+    # Read the log now: the first press may have finished a second ago.
+    first = next((h for h in reversed(_light_history_rows())
+                  if h.get('store') == store and str(h.get('product_id')) == str(pid)), None)
+    if first is None:
+        # The log row is written at the very end: without one the first press stopped halfway.
+        return _light_publish_store(store, ctx, row, half=now)
+    errors = [f'from the earlier press: {e}' for e in (first.get('metafield_errors') or [])
+              if not str(e).startswith('sales channel')]
+    try:
+        ch_on, ch_err = _publish_to_all_channels(store, pid, hdrs)
+    except Exception as e:
+        ch_on, ch_err = [], [str(e)]
+    errors += [f'sales channel {e}' for e in ch_err]
+    live = now.get('status') == 'active'
+    layout, why = _light_layout_again(store, ctx, now, hdrs)
+    if why:
+        errors.append(why)
+    handle = str(now.get('handle') or row['handle'])
+    out = {'product_id': pid, 'reused': True, 'name': str(now.get('title') or row['name']), 'handle': handle,
+           'admin_url': _light_admin_url(store, pid), 'channels': ch_on, 'layout': layout,
+           'images': len(now.get('images') or []), 'variants': len(now.get('variants') or []),
+           'collections': first.get('collections') or [], 'metafield_errors': errors}
+    if ctx['bundle']:
+        out['bundle'] = _light_bundle_result(store, ctx, pid, out['name'], handle, hdrs, now)
+    elif ctx['bundle_off']:
+        errors += _light_bundle_left(store, pid, layout, hdrs)
+    if ctx['activate'] and not live:
+        if _light_no_price_page(store, layout):
+            errors.append(_LIGHT_STILL_DRAFT)
+        else:
+            live, err = _light_activate(store, pid, hdrs)
+            if err:
+                errors.append(err)
+    out['activated'] = live
+    out['status'] = 'active' if live else now.get('status')
+    return out
+
+
+def _light_bundle_left(store, pid, layout, hdrs):
+    """No bundle on this press: is one of an earlier press still on the lamp? Nothing is
+    taken away, it is only said."""
+    q = 'query($id:ID!){ product(id:$id){ metafield(namespace:"tls_portal", key:"kaching_recipe"){ id } } }'
+    data, err = _light_gql(store, hdrs, q, {'id': f'gid://shopify/Product/{pid}'})
+    if err:
+        return [f'could not look whether a bundle of an earlier press is still saved on this lamp: {err}']
+    if not ((data or {}).get('product') or {}).get('metafield'):
+        return []
+    return ['the bundle of an earlier press is still saved on this lamp'
+            + (f', and it still has the page "{layout}". No bundle any more? Choose the normal page in Shopify'
+               if _light_no_price_page(store, layout) else '')]
+
+
+_LIGHT_STILL_DRAFT = 'still a draft: its page shows no price until the bundle is on in Kaching. Put it live after that'
+
+
+def _light_no_price_page(store, layout):
+    """The bundle page of NL and DE has no price of its own: the deal shows it."""
+    return bool(layout) and layout == _LIGHT_LAYOUTS.get(store) and store not in _LIGHT_LAYOUT_ALWAYS
+
+
+def _light_live_first(store, ctx):
+    """Why a lamp with a bundle keeps the normal page ('' = it need not): it goes live
+    now, and the deal comes later."""
+    if not (ctx['bundle'] and ctx['activate']) or store in _LIGHT_LAYOUT_ALWAYS:
+        return ''
+    return ('live at once, so it has the normal page: the bundle page shows no price until the deal is on. When the bundle '
+            f'is on in Kaching, choose the layout "{_LIGHT_LAYOUTS.get(store)}" in Shopify')
+
+
+def _light_layout_again(store, ctx, now, hdrs):
+    """(layout, warning) for a lamp that is already there. A draft that gets its bundle
+    only now also gets the page for it; a live lamp is left alone."""
+    have, pid = str(now.get('template_suffix') or ''), now.get('id')
+    if not ctx['bundle'] or have:
+        return have, ''                                  # its page was chosen before: here or in Shopify
+    want, warning = _light_layout_for(store, True, hdrs)
+    if not want:
+        return have, warning
+    if _light_live_first(store, ctx) and now.get('status') == 'draft':
+        return have, _light_live_first(store, ctx)
+    if now.get('status') != 'draft':
+        return have, (f'it is live, so its page stays as it is. When the bundle is on in Kaching, choose the layout "{want}" '
+                      'in Shopify')
+    try:
+        r = req.put(shopify_url(store, f'products/{pid}.json'), headers=hdrs,
+                    json={'product': {'id': pid, 'template_suffix': want}}, timeout=20)
+        if r.status_code in (200, 201):
+            return want, ''
+        return have, f'the page layout was not changed: {r.status_code} {r.text[:80]}'
+    except Exception as e:
+        return have, f'the page layout was not changed: {type(e).__name__}'
+
+
+def _light_activate(store, pid, hdrs):
+    """(live, why not)."""
+    try:
+        r = req.put(shopify_url(store, f'products/{pid}.json'), headers=hdrs,
+                    json={'product': {'id': pid, 'status': 'active'}}, timeout=20)
+        return (True, '') if r.status_code in (200, 201) else (False, f'activate failed: {r.text[:100]}')
+    except Exception as e:
+        return False, f'activate failed: {e}'
+
+
+def _light_bundle_result(store, ctx, pid, name, handle, hdrs, now=None):
+    """Save the recipe. `now` = the lamp as it stands in Shopify (second press): the
+    deal is worked out from the price customers pay, not from the one typed now."""
+    price = _light_price(store, ctx['price_raw'])
+    note = ''
+    if now:
+        have = next((str(v.get('price')) for v in now.get('variants') or [] if v.get('price')), '')
+        if have and have != str(price):
+            note, price = f'the lamp costs {have} in this store, so the bundle is worked out from {have}', have
+    recipe = _light_bundle_recipe(store, ctx['bundle'], pid, name, handle, price)
+    err = _light_save_recipe(store, recipe, hdrs)
+    return {'saved': not err, 'recipe': recipe, **({'error': err} if err else {}), **({'note': note} if note else {})}
+
+
+def _light_publish_store(store, ctx, row, half=None):
+    """Create the lamp in one store. `half` = a lamp of an earlier press that stopped
+    halfway: it is finished instead. Returns its result; raises nothing the caller
+    cannot turn into a sentence."""
+    hdrs = shopify_headers(store)
+    base = shopify_url(store, '')
+    price = _light_price(store, ctx['price_raw'])
+    if price is None:
+        return {'error': f'Invalid price {ctx["price_raw"]!r}'}
+    name, handle, ptype = row['name'], row['handle'], ctx['types'][store]
+    brief, option_name, option_values = ctx['briefs'][store], ctx['option_name'], ctx['option_values']
+    c = ctx['content'].get(store) if isinstance(ctx['content'].get(store), dict) else {}
+    body_html = _publish_to_html(_md_strip(c.get('description') or ''), bold_leadin=True)
+    opt_name_s, opt_vals_s = (_light_option_for_store(ctx['option_i18n'], ctx['opt_computed'], option_name,
+                                                      option_values, store)
+                              if option_values else (option_name, []))
+    src_by_local = dict(zip(opt_vals_s, option_values))     # local word → source word (photos)
+    # taxable=False: the lighting catalogues charge no tax on their products
+    # (97% of the live variants, measured 2026-09-28); Shopify's default is
+    # True, so every portal product had "charge tax" on (venek, 2026-09-28).
+    # The SKU keeps the SOURCE value and the shared name: the same item carries
+    # the same SKU in all three stores.
+    variants = ([{'option1': lv, 'price': price, 'compare_at_price': ctx['compare_at'],
+                  'sku': _light_make_sku(ctx['base_name'], v), 'taxable': False,
+                  'inventory_management': None} for v, lv in zip(option_values, opt_vals_s)]
+                if option_values else
+                [{'price': price, 'compare_at_price': ctx['compare_at'],
+                  'sku': _light_make_sku(ctx['base_name'], ''), 'taxable': False,
+                  'inventory_management': None}])
+    product = {'title': name, 'handle': handle, 'body_html': body_html, 'product_type': ptype,
+               'tags': ctx['tags'], 'status': 'draft', 'variants': variants}
+    if option_values:
+        product['options'] = [{'name': opt_name_s or option_name or 'Kleur', 'values': opt_vals_s}]
+    mf_errors = [] if ptype else ['there is no product type in the language of this store, so that field is empty in Shopify']
+    # Kaching puts the bundle on the page through its app block; the layout only
+    # decides where the price and the bundle stand. A lamp that goes live before its
+    # deal can be there keeps the normal page: the bundle page has no price.
+    if half:
+        layout, warning = _light_layout_again(store, ctx, half, hdrs)
+    else:
+        layout, warning = _light_layout_for(
+            store, bool(ctx['bundle']) or (ctx['kaching'] and bool(ctx['legacy_collection'])), hdrs)
+        if ctx['legacy_layout'] and ctx['kaching'] and not ctx['bundle']:
+            layout, warning = ctx['legacy_layout'], ''
+        elif layout and _light_live_first(store, ctx):
+            layout, warning = '', _light_live_first(store, ctx)
+    if warning:
+        mf_errors.append(warning)
+    if layout:
+        product['template_suffix'] = layout
+
+    if half:
+        prod = half
+    else:
+        # The answer may never come although Shopify made it: a second press must know.
+        _light_started(store, handle, ctx['mark'])
+        r = req.post(f'{base}products.json', headers=hdrs, json={'product': product}, timeout=45)
+        if r.status_code not in (200, 201):
+            if r.status_code < 500:                             # a clear no: nothing was made
+                _light_started(store, handle, ctx['mark'], 0)
+            return {'error': f'create failed ({r.status_code}): {r.text[:200]}'}
+        prod = r.json()['product']
+        _light_started(store, handle, ctx['mark'], prod['id'])
+    pid = prod['id']
+    # From here on the lamp exists: a second press must find it, whatever happens next.
+    _LIGHT_RECENT[(store, str(pid))] = ctx['mark']
+    _LIGHT_RECENT[('made', store, handle)] = True
+    _LIGHT_CATALOG.pop(store, None)                         # the name is taken now
+    made = str(prod.get('handle') or handle)
+    if made != handle:
+        mf_errors.append(f'Shopify gave it the web address "{made}", because "{handle}" was already taken')
+        handle = made
+
+    # Photos: the proven route of fashion (base64, one request each; a competitor's
+    # URL can expire before Shopify fetches it), and we upload PER PHOTO so the
+    # Shopify id is tied to its source URL. Matching on file name once swapped the
+    # variant photos.
+    url_to_img_id = {}
+    uploaded = 0
+    wanted_imgs = [u for u in ctx['images'] if isinstance(u, str) and u.startswith('http')]
+    if len(wanted_imgs) > LIGHT_MAX_IMAGES:
+        # Never cut silently.
+        mf_errors.append(f'images: only the first {LIGHT_MAX_IMAGES} of {len(wanted_imgs)} photos were uploaded (Shopify cap)')
+        wanted_imgs = wanted_imgs[:LIGHT_MAX_IMAGES]
+    have_imgs = len((half or {}).get('images') or [])
+    if have_imgs and have_imgs < len(wanted_imgs):
+        mf_errors.append(f'images: the earlier press put on {have_imgs} of {len(wanted_imgs)} photos. Add the rest in Shopify')
+    if have_imgs:
+        wanted_imgs, uploaded = [], have_imgs                   # never every photo twice
+    by_value = ctx['images_by_value'] if isinstance(ctx['images_by_value'], dict) else {}
+    local_by_src = dict(zip(option_values, opt_vals_s))
+    colour_of = {}
+    for src_val, urls in by_value.items():
+        for u in (urls if isinstance(urls, list) else []):
+            colour_of.setdefault(u, set()).add(local_by_src.get(src_val, ''))
+    for n, u in enumerate(wanted_imgs, 1):
+        img_report = _new_image_report()
+        payload_img = _build_image_payload([u], max_images=1, report=img_report)
+        if not payload_img:
+            mf_errors.append(f'image skipped (unreadable): {_safe_image_ref(u)}')
+            continue
+        colours = colour_of.get(u, set()) - {''}
+        for im in payload_img:
+            im['alt'] = (f'{ctx["seo_types"][store]} {name}'.strip()
+                         + (f' - {next(iter(colours))}' if len(colours) == 1 else ''))
+            if 'attachment' in im:
+                # Our own file name: theirs is the other shop's lamp name.
+                ext = os.path.splitext(str(im.get('filename') or ''))[1].lower()
+                im['filename'] = f'{handle}-{n}{ext if ext in (".jpg", ".jpeg", ".png", ".webp", ".gif") else ".jpg"}'
+        got = _attach_images_one_by_one(store, pid, payload_img, hdrs, report=img_report)
+        got_id = (got[0] or {}).get('id') if got else None
+        mf_errors.extend(img_report['errors'])
+        if got_id:
+            url_to_img_id[u] = got_id
+            uploaded += 1
+        else:
+            mf_errors.append(f'image upload failed: {_safe_image_ref(u)}')
+
+    # Photo per variant. Only an EXACT match counts; a variant we cannot link gets no
+    # photo of its own (Shopify shows the main one) and that is said.
+    unlinked = []
+    for var in prod.get('variants', []):
+        val = var.get('option1')
+        if not val:
+            continue
+        src_val = src_by_local.get(val, val)                # photos are keyed on the SOURCE word
+        wanted = [w for w in (by_value.get(src_val) or []) if w in url_to_img_id]
+        if not wanted:
+            if by_value.get(src_val):
+                unlinked.append(val)                        # it had a photo, not uploaded/selected
+            continue
+        try:
+            vr = req.put(shopify_url(store, f'variants/{var["id"]}.json'), headers=hdrs,
+                         json={'variant': {'id': var['id'], 'image_id': url_to_img_id[wanted[0]]}}, timeout=20)
+            if vr.status_code not in (200, 201):
+                mf_errors.append(f'variant photo {val}: {vr.status_code} {vr.text[:80]}')
+        except Exception as e:
+            mf_errors.append(f'variant photo {val}: {e}')
+    if unlinked:
+        mf_errors.append('no own photo linked for: ' + ', '.join(unlinked[:6]) + ' (they show the main photo)')
+
+    def metafield(mf):
+        return req.post(shopify_url(store, f'products/{pid}/metafields.json'), headers=hdrs,
+                        json={'metafield': mf}, timeout=20)
+
+    mts = _md_strip(c.get('m_title_specs') or '').strip()      # no markdown, no emoji
+    if mts:
+        # NL defines it as rich_text_field, DE and .com as single_line_text_field
+        # (measured 2026-09-28: DE failed "both rich_text and plain" on every lamp).
+        ok = False
+        for mf in ({'namespace': 'custom', 'key': 'm_title_specs', 'value': _rich_text_value(mts), 'type': 'rich_text_field'},
+                   {'namespace': 'custom', 'key': 'm_title_specs', 'value': ' '.join(mts.split())[:255],
+                    'type': 'single_line_text_field'},
+                   {'namespace': 'custom', 'key': 'm_title_specs', 'value': mts, 'type': 'multi_line_text_field'}):
+            try:
+                if metafield(mf).status_code in (200, 201):
+                    ok = True
+                    break
+            except Exception as e:
+                print(f'[lighting] m_title_specs error: {e}')
+        if not ok:
+            mf_errors.append('m_title_specs: rich_text, single_line and multi_line all failed')
+    for key, value in (('description_tag', _md_strip(c.get('meta_description') or '').strip()),
+                       ('title_tag', _light_seo_title(ctx['seo_types'][store], name))):
+        if not value:
+            continue
+        try:
+            rr = metafield({'namespace': 'global', 'key': key, 'value': value, 'type': 'single_line_text_field'})
+            if rr.status_code not in (200, 201):
+                mf_errors.append(f'{key}: {rr.text[:100]}')
+        except Exception as e:
+            mf_errors.append(f'{key}: {e}')
+
+    cat_err = _light_set_category(store, pid, brief.get('family'), hdrs)
+    if cat_err:
+        mf_errors.append(f'Shopify category not set: {cat_err}')
+
+    collections_on = []
+    handles = _light_collections_for(store, name, brief)
+    if ctx['kaching'] and ctx['legacy_collection'] and not ctx['bundle']:
+        handles.append(ctx['legacy_collection'])
+    for h in dict.fromkeys(handles):
+        cid = _light_collection_id(store, h, hdrs)
+        if not cid:
+            mf_errors.append(f'collection {h!r} on {store}: not found, or it could not be looked up')
+            continue
+        try:
+            cr = req.post(f'{base}collects.json', headers=hdrs,
+                          json={'collect': {'product_id': pid, 'collection_id': cid}}, timeout=20)
+            if cr.status_code in (200, 201) or (half and cr.status_code == 422 and 'already' in cr.text):
+                collections_on.append(h)
+            else:
+                mf_errors.append(f'collection {h}: {cr.status_code} {cr.text[:80]}')
+        except Exception as e:
+            mf_errors.append(f'collection {h}: {e}')
+
+    # ALL sales channels (Online Store, Shop, Google & YouTube, Facebook &
+    # Instagram, TikTok, Pinterest, POS…) — venek, 2026-09-25.
+    channels_on = []
+    try:
+        channels_on, ch_err = _publish_to_all_channels(store, pid, hdrs)
+        mf_errors.extend(f'sales channel {err}' for err in ch_err)
+    except Exception as e:
+        mf_errors.append(f'sales channels: {e}')
+
+    bundle_res = _light_bundle_result(store, ctx, pid, name, handle, hdrs, half) if ctx['bundle'] else None
+    activated = (half or {}).get('status') == 'active'
+    if ctx['activate'] and not activated:
+        if half and _light_no_price_page(store, layout):
+            mf_errors.append(_LIGHT_STILL_DRAFT)
+        else:
+            activated, why = _light_activate(store, pid, hdrs)
+            if why:
+                mf_errors.append(why)
+
+    result = {'product_id': pid, 'handle': handle, 'name': name, 'admin_url': _light_admin_url(store, pid),
+              'images': uploaded, 'variants': len(prod.get('variants', [])), 'activated': activated,
+              'channels': channels_on, 'layout': layout, 'collections': collections_on, 'category': not cat_err,
+              'metafield_errors': mf_errors}
+    if half:
+        result.update(reused=True, finished=True, status='active' if activated else half.get('status'))
+    if bundle_res:
+        result['bundle'] = bundle_res
+
+    # ► Own log. NEVER publish_history.jsonl: that is also the fashion competitor
+    #   register (_known_comp_data) + the blog-gap source.
+    _append_history({
+        'store': store, 'product_name': name, 'product_id': pid,
+        'product_url': result['admin_url'], 'source_url': ctx['source_url'], 'source_title': ctx['source_title'],
+        'image_count': uploaded, 'metafield_errors': mf_errors,
+        'product_type': ptype or None,
+        'option_name': (opt_name_s if option_values else option_name) or None,
+        'option_values': opt_vals_s if option_values else [],
+        'option_source': {'name': option_name, 'values': option_values} if option_values else None,
+        'kaching': bool(ctx['bundle']) or ctx['kaching'], 'bundle': ctx['bundle'], 'layout': layout or None,
+        'collections': collections_on, 'published_live': activated,
+        # What the operator knew at the moment of publishing.
+        'claim_report': ctx['claim_report'].get(store) or None,
+        'claims_acknowledged': bool(ctx['claim_report'].get(store)) and ctx['ack_claims'],
+    }, portal=PORTAL_HOME_DECOR)
+    return result
 
 
 _LIGHT_TONE_EXAMPLE = """Eindelijk sfeervol licht waar je het wilt
@@ -28671,7 +29361,7 @@ def _light_type_words_in(text, exclude=None):
     so 'wall light' inside 'plug-in wall light' is not counted against it;
     attribute families (portable) never count; the prose table leaves bare
     'spot'/'nachtlampje'/'sconce' alone."""
-    excl = set(exclude or ()) | _LIGHT_ATTR_FAMILIES
+    excl = _light_also(exclude or ()) | _LIGHT_ATTR_FAMILIES
     t = (text or '').lower()
     # A comparison is not a claim: "hetzelfde effect als een ingebouwde wandlamp",
     # "like a hard-wired sconce", "wie eine fest installierte Wandleuchte" —
@@ -28707,20 +29397,329 @@ _LIGHT_TYPE_CANON = {
     'outdoor':    {'nl': 'buitenlamp',        'de': 'Außenleuchte',         'com': 'outdoor light'},
     'chandelier': {'nl': 'kroonluchter',      'de': 'Kronleuchter',         'com': 'chandelier'},
     'portable':   {'nl': 'oplaadbare lamp',   'de': 'Akku-Lampe',           'com': 'rechargeable lamp'},
+    'camping':    {'nl': 'campinglamp',       'de': 'Campinglampe',         'com': 'camping light'},
+    'string':     {'nl': 'lichtsnoer',        'de': 'Lichterkette',         'com': 'string lights'},
+    'reading':    {'nl': 'leeslamp',          'de': 'Leselampe',            'com': 'reading light'},
+    'mood':       {'nl': 'sfeerlamp',         'de': 'Dekolampe',            'com': 'mood lamp'},
+    'night':      {'nl': 'nachtlampje',       'de': 'Nachtlicht',           'com': 'night light'},
 }
+# A lamp you carry whose source never says HOW it is powered.
+_LIGHT_TYPE_PORTABLE_PLAIN = {'nl': 'draagbare lamp', 'de': 'Tragbare Lampe', 'com': 'portable lamp'}
+
+# The product type Shopify gets, per family and power: (nl, de, com). '' = mains
+# power, or a power the source does not prove. Written out in full, because the
+# grammar differs per word. venek, 2026-12-02: "product type veld invullen op
+# basis van competitor beschrijving". Until then one Dutch word went to all three
+# stores, and the German Bäumlein page says 'Tafellamp'.
+_LIGHT_TYPE_WORDS = {
+    'plugin':     {'': ('Stekkerlamp', 'Steckdosenlampe', 'Plug-in light')},
+    'table':      {'': ('Tafellamp', 'Tischlampe', 'Table lamp'),
+                   'rechargeable': ('Oplaadbare tafellamp', 'Akku-Tischlampe', 'Rechargeable table lamp'),
+                   'cordless': ('Draadloze tafellamp', 'Kabellose Tischlampe', 'Cordless table lamp'),
+                   'solar': ('Solar tafellamp', 'Solar-Tischlampe', 'Solar table lamp')},
+    'desk':       {'': ('Bureaulamp', 'Schreibtischlampe', 'Desk lamp'),
+                   'rechargeable': ('Oplaadbare bureaulamp', 'Akku-Schreibtischlampe', 'Rechargeable desk lamp'),
+                   'cordless': ('Draadloze bureaulamp', 'Kabellose Schreibtischlampe', 'Cordless desk lamp')},
+    'floor':      {'': ('Vloerlamp', 'Stehlampe', 'Floor lamp'),
+                   'rechargeable': ('Oplaadbare vloerlamp', 'Akku-Stehlampe', 'Rechargeable floor lamp'),
+                   'cordless': ('Draadloze vloerlamp', 'Kabellose Stehlampe', 'Cordless floor lamp')},
+    'pendant':    {'': ('Hanglamp', 'Pendelleuchte', 'Pendant light'),
+                   'rechargeable': ('Oplaadbare hanglamp', 'Akku-Pendelleuchte', 'Rechargeable pendant light'),
+                   'cordless': ('Draadloze hanglamp', 'Kabellose Pendelleuchte', 'Cordless pendant light')},
+    'ceiling':    {'': ('Plafondlamp', 'Deckenleuchte', 'Ceiling light'),
+                   'rechargeable': ('Oplaadbare plafondlamp', 'Akku-Deckenleuchte', 'Rechargeable ceiling light'),
+                   'cordless': ('Draadloze plafondlamp', 'Kabellose Deckenleuchte', 'Cordless ceiling light')},
+    'chandelier': {'': ('Kroonluchter', 'Kronleuchter', 'Chandelier')},
+    'wall':       {'': ('Wandlamp', 'Wandleuchte', 'Wall light'),
+                   'rechargeable': ('Oplaadbare wandlamp', 'Akku-Wandleuchte', 'Rechargeable wall light'),
+                   'cordless': ('Draadloze wandlamp', 'Kabellose Wandleuchte', 'Cordless wall light'),
+                   'solar': ('Solar wandlamp', 'Solar-Wandleuchte', 'Solar wall light')},
+    'outdoor':    {'': ('Buitenlamp', 'Außenleuchte', 'Outdoor light'),
+                   'rechargeable': ('Oplaadbare buitenlamp', 'Akku-Außenleuchte', 'Rechargeable outdoor light'),
+                   'solar': ('Solar tuinlamp', 'Solarleuchte', 'Solar garden light')},
+    'camping':    {'': ('Campinglamp', 'Campinglampe', 'Camping light')},
+    'string':     {'': ('Lichtsnoer', 'Lichterkette', 'String lights'),
+                   'rechargeable': ('Oplaadbaar lichtsnoer', 'Akku-Lichterkette', 'Rechargeable string lights'),
+                   'battery': ('Lichtsnoer op batterijen', 'Batterie-Lichterkette', 'Battery string lights'),
+                   'solar': ('Solar lichtsnoer', 'Solar-Lichterkette', 'Solar string lights')},
+    'reading':    {'': ('Leeslamp', 'Leselampe', 'Reading light'),
+                   'rechargeable': ('Oplaadbare leeslamp', 'Akku-Leselampe', 'Rechargeable reading light')},
+    'mood':       {'': ('Sfeerlamp', 'Dekolampe', 'Mood lamp'),
+                   'rechargeable': ('Oplaadbare sfeerlamp', 'Akku-Dekolampe', 'Rechargeable mood lamp'),
+                   'cordless': ('Draadloze sfeerlamp', 'Kabellose Dekolampe', 'Cordless mood lamp')},
+    'night':      {'': ('Nachtlampje', 'Nachtlicht', 'Night light'),
+                   'rechargeable': ('Oplaadbaar nachtlampje', 'Akku-Nachtlicht', 'Rechargeable night light'),
+                   'cordless': ('Draadloos nachtlampje', 'Kabelloses Nachtlicht', 'Cordless night light')},
+    'spot':       {'': ('Spot', 'Strahler', 'Spotlight')},
+    'strip':      {'': ('Ledstrip', 'LED-Streifen', 'LED strip')},
+    'portable':   {'': ('Draagbare lamp', 'Tragbare Lampe', 'Portable lamp'),
+                   'rechargeable': ('Oplaadbare lamp', 'Akku-Lampe', 'Rechargeable lamp'),
+                   'cordless': ('Draadloze lamp', 'Kabellose Lampe', 'Cordless lamp'),
+                   'solar': ('Solarlamp', 'Solarlampe', 'Solar lamp')},
+}
+# What the lamp itself runs on, in two strengths. These words may CONFIRM what the
+# reader says; alone they prove nothing ('free of charge with every order').
+_LIGHT_RECHARGE_RE = re.compile(
+    r"\b(?:recharge?able|recharg\w*|oplaadba(?:ar|re)|herlaadba\w*|oplaadtijd|opladen|oplaadt|opgeladen|op te laden|"
+    r"laadt\s+(?:\w+\s+){0,2}?op\b|accu(?:s|pack|'s)?\b|accu[- ]?(?:duur|capaciteit)\w*|wiederaufladbar\w*|aufladbar\w*|"
+    r"aufladen|aufgeladen|akku(?!ra)\w*|ladezeit|ladedauer|charg(?:es|ed|ing)\b|charge (?:via|by|with|it|time|in)\b|"
+    r"\d[\d.,]*\s*mah\b|lithium)", re.I)
+_LIGHT_BATTERY_RE = re.compile(r"\b(?:batterij\w*|batter(?:y|ies)|batterie\w*)\b", re.I)
+# These are about the lamp itself, so code may pick the power from them. Strict:
+# 'free of charge within 3 days', 'USB ports for charging your phone' and 'remote
+# control (batteries not included)' made wired lamps "Oplaadbare ..." (review,
+# 2026-12-02; measured on our own 269 lamps).
+_LIGHT_SURE_RES = (
+    ('solar', re.compile(
+        r"\bsolar[- ]?(?:power|panels?\b|paneel|panelen|cell?s?\b|zell|betrieb|energ|charg|auflad|lad|modul|batter|technolog)|"
+        r"\bzonne-?(?:pane|energie|cel|lad)|\bop zonne\w*|powered by the sun|"
+        r"\bsolar(?![- ]?(?:system|eclipse|flare))[- ]?(?:\w+[- ]){0,2}(?:lights?|lamp|leucht|lantern|latern|lantaarn|fackel|"
+        r"fakkel|tuinlamp|lichtsnoer|lichterkette)", re.I)),
+    ('rechargeable', re.compile(
+        r"\b(?:rechargeable|oplaadba(?:ar|re)|herlaadba\w*|(?:wieder)?aufladbar\w*|accu(?:s|pack|'s)?\b|"
+        r"accu[- ]?(?:duur|capaciteit)\w*|akku(?!ra)\w*|\d[\d.,]*\s*mah\b|lithium|"
+        r"(?:oplaad|lade|charging|recharging)[- ]?(?:tijd|zeit|time|duur|dauer)\b|(?:oplaad|laad|lade)kabel|"
+        r"charging (?:cable|cord)\b|on (?:a|one) (?:single|full) charge|(?:opgeladen|aufgeladen|charged) in \d|"
+        r"(?:cable|kabel)\s+(?:for|voor|zum|für)\s+(?:\w+\s+){0,3}?(?:charging|opladen|aufladen)|"
+        r"(?:(?:re)?charg(?:e|es|ed|ing)|oplaadt|opladen|opgeladen|op te laden|laadt(?:\s+\w+){0,2}?\s+op|aufladen|aufgeladen|"
+        r"laden|lädt)\s+(?:(?:it|him|the lamp|the light|hem|de lamp|sie|die lampe)\s+)?(?:up\s+|op\s+)?"
+        r"(?:via|by|with|using|over|met|mit|per|über)\s+(?:\w+\s+){0,3}?usb)", re.I)),
+    ('battery', re.compile(
+        r"\b(?:\d+\s*x?\s*AAA?\b|AAA?[- ]batter|batter(?:y|ies)[- ](?:powered|operated|run)|batteriebetrieb\w*|"
+        r"(?:runs?|works?|powered|operates?)\s+(?:on|by)\s+(?:\w+\s+){0,3}?batter|(?:op|mit)\s+(?:\w+\s+){0,2}?batteri)", re.I)),
+)
+_LIGHT_FITTING_RE = re.compile(r'\b(?:E(?:10|12|14|17|26|27|40)|GU(?:10|5\.3)|G(?:4|9|13|23|24)|MR16|B22)\b', re.I)
+# Text that says nothing about the lamp: other lamps it is compared with, other
+# products on the page, its remote control, and what it charges for you.
+_LIGHT_POWER_NOISE_RES = [
+    re.compile(r'\b(?:you may also like|customers also bought|frequently bought|related products|dit vind je misschien|'
+               r'anderen kochten|vaak samen gekocht|das könnte dir|das könnte ihnen|kunden kauften)\b.*', re.I | re.S),
+    re.compile(r'\b(?:unlike|instead of|rather than|compared (?:to|with)|anders dan|in plaats van|in tegenstelling tot|'
+               r'statt|anstatt|anstelle|im gegensatz zu|anders als)\b[^.;,!?\n•|]{0,60}', re.I),
+    re.compile(r'[^.;!?\n•|]{0,40}\b(?:for|voor|für)\s+(?:the\s+|de\s+|die\s+)?(?:remote|afstandsbedien|fernbedien)\w*', re.I),
+    re.compile(r'\b(?:remote|afstandsbedien|fernbedien)\w*[^.;!?\n•|]{0,60}', re.I),
+    re.compile(r'\b(?:\w+[- ]){0,3}(?:charg(?:e|es|ing)|opladen|laden|aufladen|lade)\s+(?:of\s+|van\s+|von\s+)?'
+               r'(?:your|je|jouw|uw|dein\w*|ihr\w*|the|a|an|een|der|het)?\s*(?:\w+\s+){0,2}?'
+               r'(?:phones?|smartphones?|telefoon\w*|mobiel\w*|handy\w*|tablets?|devices?|apparaten|apparaat|geräte?)\b', re.I),
+    re.compile(r'\b(?:niet|nicht|not|non|geen|kein\w*|no|zonder|ohne|without|never|nooit|nie)\b[\s-]+(?:\w+[\s-]+){0,2}?'
+               r'(?:recharg\w*|oplaad\w*|herlaad\w*|wiederauflad\w*|auflad\w*|a(?:cc|kk)u\w*|batter\w*|solar\w*|zonne\w*)', re.I),
+    _LIGHT_NEG_RE, _LIGHT_NEG_SOCKET_RE,
+]
 
 
-def _light_brief_guard(brief, product_type=''):
+def _light_power_text(text):
+    """`text` without what says nothing about this lamp's own power."""
+    t = str(text or '')
+    for rx in _LIGHT_POWER_NOISE_RES:
+        t = rx.sub(' ', t)
+    return t
+
+
+def _light_proven_power(power, source_text):
+    """The power the source itself proves: 'rechargeable' | 'battery' |
+    'cordless' | 'solar' | ''. The brief's `power` is a model's reading; on its
+    own it may not put 'Oplaadbare' in the product type, because the copy check
+    trusts the product type."""
+    p = str(power or '').strip().lower()
+    text = _light_power_text(source_text)
+    if p == 'solar':
+        return 'solar' if _LIGHT_POWER_RES['solar'].search(text) or _LIGHT_SURE_RES[0][1].search(text) else ''
+    if p == 'rechargeable' and _LIGHT_RECHARGE_RE.search(text):
+        return 'rechargeable'
+    if p == 'battery' and _LIGHT_BATTERY_RE.search(text):
+        return 'battery'
+    if p in ('rechargeable', 'battery', 'cordless') and _LIGHT_POWER_RES['cordless'].search(text):
+        return 'cordless'
+    return ''
+
+
+def _light_power_from_words(text, title=''):
+    """The power the words on the page name for certain: solar | rechargeable |
+    battery | socket | mains, else unknown (then the operator picks)."""
+    t = _light_power_text(f'{title} . {text}')
+    if re.search(r'\bsolar(?![- ]?(?:system|eclipse|flare))', _light_power_text(title), re.I):
+        return 'solar'
+    for power, rx in _LIGHT_SURE_RES:
+        if rx.search(t):
+            return power
+    claims = _light_spec_claims(t)
+    if 'stopcontact' in claims and 'draadloos' not in claims:     # 'no more hunting for power outlets'
+        return 'socket'
+    return 'mains' if _LIGHT_FITTING_RE.search(t) else 'unknown'
+
+
+def _light_type_row(family, power=''):
+    """{'nl','de','com'} for a family and a PROVEN power, or None."""
+    rows = _LIGHT_TYPE_WORDS.get(family)
+    if not rows:
+        return None
+    words = rows.get(power) or (rows.get('cordless') if power == 'battery' else None) or rows['']
+    return dict(zip(('nl', 'de', 'com'), words))
+
+
+def _light_cap(word):
+    w = ' '.join(str(word or '').split())
+    return w[:1].upper() + w[1:]
+
+
+# Every word of the table, to know it again: {'akku-tischlampe': ('de', 'Akku-Tischlampe')}.
+_LIGHT_TABLE_WORDS = {}
+for _rows in list(_LIGHT_TYPE_WORDS.values()):
+    for _words in _rows.values():
+        for _st, _w in zip(('nl', 'de', 'com'), _words):
+            _LIGHT_TABLE_WORDS.setdefault(_w.lower(), (_st, _w))
+_LIGHT_DE_NOUN_RE = re.compile(r'(?:lampen?|leuchten?|laternen?|fackeln?|lichterketten?|strahler|streifen|licht)$', re.I)
+
+
+def _light_word_lang(word):
+    """Which store language a typed lamp word is in: 'com', 'de' or 'nl'. Our own
+    table first, then a joining word, then the lamp word itself; an English
+    'Outdoor' or 'Plug-in' in front decides only when nothing else does."""
+    w = ' '.join(str(word or '').lower().split())
+    if w in _LIGHT_TABLE_WORDS:
+        return _LIGHT_TABLE_WORDS[w][0]
+    for rx, lang in ((r'\b(?:met|voor|zonder|op|een|van)\b', 'nl'), (r'\b(?:mit|für|ohne|aus|und)\b', 'de'),
+                     (r'\b(?:with|for|without|and|of)\b', 'com')):
+        if re.search(rx, w):
+            return lang
+    if re.search(r'lampe\b|leucht|strahler|lichterkette|streifen|\w+laternen?\b|fackel|stimmungs|nachtlicht\b|'
+                 r'(?:tisch|steh|decken|h(?:ä|ae)nge|pendel|wand|schreibtisch|lese|au(?:ß|ss)en|garten|steckdosen|akku-?)lampen\b|'
+                 r'\bakku|kabellos|schnurlos|tragbar|wiederaufladbar|aufladbar|stecker|steckdose', w):
+        return 'de'
+    if re.search(r'\w[a-z]{2,}(?:lamp(?:en|je|jes)?|verlichting|spots?|slingers?|snoer|lantaarns?)\b|\blamp(?:en|je|jes)\b|'
+                 r'lichtsnoer|lichtslinger|fakkel|draadlo|snoerlo|oplaadba|herlaadba|draagba|staande', w):
+        return 'nl'
+    if re.search(r'\b(?:lights?|lamps|lanterns?|torch(?:es)?|sconces?|chandeliers?|spotlights?)\b|\bbook lamp\b', w):
+        return 'com'
+    if re.search(r'\b(?:table|desk|floor|wall|ceiling|pendant|bedside|hanging|rechargeable|cordless|wireless|reading|'
+                 r'mood|night|garden|outdoor|camping|plug[- ]?in|portable|tree|mushroom)\b', w):
+        return 'com'
+    return 'nl'
+
+
+def _light_word_power(word):
+    """The power a typed lamp word names for the lamp itself: 'Wandlamp niet
+    oplaadbaar' and 'Bureaulamp met draadloze oplader' name none."""
+    w = str(word or '')
+    parts = re.split(r'\b(met|mit|with|zonder|ohne|without|voor|für|for)\b', w, flags=re.I)
+    sure = re.sub(r'\b(?:niet|nicht|not|non|geen|kein\w*|no)\b[\s-]*\w+', ' ', parts[0], flags=re.I)
+    # 'met accu', 'mit Akku', 'with battery' says it behind the lamp word.
+    for join, tail in zip(parts[1::2], parts[2::2]):
+        if join.lower() in ('met', 'mit', 'with'):
+            m = re.match(r'\s*(?:\w+\s+)?(a(?:cc|kk)u|batter\w*|solar\w*|zonne\w*)\b', tail, re.I)
+            sure += f' {m.group(1)}' if m else ''
+    if re.search(r'\bsolar|zonne-?energie|zonnepane|zonnecel|\bop zonne', sure, re.I):
+        return 'solar'
+    if re.search(r'oplaadba|herlaadba|\baccu(?!rat)|\bakku(?!ra)|recharg|aufladbar', sure, re.I):
+        return 'rechargeable'
+    if re.search(r'batter', sure, re.I):
+        return 'battery'
+    if _LIGHT_POWER_RES['cordless'].search(sure) or re.search(r'\bschnurlos', sure, re.I):
+        return 'cordless'
+    return 'mains' if re.search(r'\bbedra(?:de|ad)\b|\bwired\b|kabelgebunden', sure, re.I) else ''
+
+
+def _light_types_from_word(word, lang=''):
+    """The operator typed a lamp word: the same lamp in the other languages, from
+    the word table (no Claude call). None when the word is not in it. The power in
+    the typed word counts: the operator knows the lamp. `lang` = the store whose
+    box it was typed in, when that is known."""
+    w = ' '.join(str(word or '').split())
+    head = re.split(r'\b(?:met|mit|with|zonder|ohne|without|voor|für|for)\b', w, flags=re.I)[0]
+    fams = _light_type_families(w)
+    fam = _light_main_family(_light_type_families(head)) or _light_main_family(fams)
+    if fam == 'night' and 'plugin' in fams:
+        fam = 'plugin'                                   # 'Nachtlampje met stekker'
+    if not fam:
+        return None
+    power = _light_word_power(w)
+    types = _light_type_row(fam, power)
+    lang = lang if lang in types else _light_word_lang(w)
+    known = _LIGHT_TABLE_WORDS.get(w.lower())
+    if known and known[0] == lang:
+        w = known[1]                                     # 'kabellose tischlampe'
+    elif lang == 'de' and _LIGHT_DE_NOUN_RE.search(w):
+        first, _, last = w.rpartition(' ')
+        w = f'{first} {_light_cap(last)}'.strip()        # a German noun has a capital
+    types[lang] = _light_cap(w)
+    return {'family': fam, 'power': power, 'types': types}
+
+
+def _light_brief_as_typed(brief, types):
+    """The brief with the lamp kind and the power of the words the operator has in
+    the product type fields: those win from what was read on the page."""
+    out = dict(brief) if isinstance(brief, dict) else {}
+    types = types if isinstance(types, dict) else {}
+    st = next((s for s in ('nl', 'de', 'com') if str(types.get(s) or '').strip()), '')
+    known = _light_types_from_word(types[st], st) if st else None
+    if not known:
+        if st and _light_word_power(types[st]):
+            out['power'] = _light_typed_power({'power': _light_word_power(types[st])}, out.get('power'))
+        return out
+    fam = out.get('family')
+    own_word = any(str(types[st]).strip().lower() == w.lower()
+                   for words in _LIGHT_TYPE_WORDS.get(str(fam), {}).values() for w in words)
+    # 'oplaadbare lamp' does not say where the lamp goes, so it may not move it.
+    if not own_word and (known['family'] != 'portable' or fam in (None, '', 'other')):
+        out['family'] = known['family']
+    out['power'] = _light_typed_power(known, out.get('power'))
+    if out['family'] == 'night' and (fam == 'plugin' or out['power'].lower() == 'socket'):
+        out['family'] = 'plugin'
+    return out
+
+
+def _light_typed_power(known, power):
+    """The power after the operator typed a lamp word: their word wins, a word that
+    names no power changes nothing."""
+    p = str(power or '').strip()
+    typed = (known or {}).get('power') or ('socket' if (known or {}).get('family') == 'plugin' else '')
+    if typed == 'cordless' and p.lower() in ('rechargeable', 'battery', 'solar'):
+        return p                                         # no cable, and how it gets its power is known
+    return typed or p
+
+
+# A power word in front of the reader's own words ('oplaadbare sterrenprojector').
+_LIGHT_LEAD_POWER_RE = re.compile(
+    r'^(?:oplaadbare?|herlaadbare?|draadloze|draadloos|snoerloze|solar(?:[- ]powered)?|akku|batterie|kabellose[rsn]?|'
+    r'schnurlose[rsn]?|wiederaufladbare[rsn]?|aufladbare[rsn]?|rechargeable|cordless|wireless|'
+    r'battery(?:[- ](?:powered|operated))?)[\s-]+', re.I)
+
+
+def _light_product_types(brief, typed=''):
+    """{'nl','de','com'}: the product type per store. The typed word wins for its
+    own language; else the word table (family x proven power); a lamp outside the
+    table keeps the model's own words."""
+    if str(typed or '').strip():
+        known = _light_types_from_word(typed)
+        if known:
+            return known['types']
+    model = brief.get('type_model') if isinstance(brief.get('type_model'), dict) else {}
+    out = _light_type_row(brief.get('family'), brief.get('power_proven') or '')
+    if out is None:
+        # A power the page does not prove is no part of the product type.
+        cut = (lambda w: w) if brief.get('power_proven') else (lambda w: _LIGHT_LEAD_POWER_RE.sub('', w) or w)
+        out = {st: _light_cap(cut(' '.join(str(model.get(st) or '').split()))) for st in ('nl', 'de', 'com')}
+    if str(typed or '').strip():
+        out[_light_word_lang(typed)] = _light_cap(typed)
+    return out
+
+
+def _light_brief_guard(brief, product_type='', source_text=None, title=''):
     """Make the model's brief consistent and let the operator win.
     - family: the operator's typed type (if placeable) > the family named by the
       type words the model returned > the model's own 'family' field;
-    - search_terms about another family are dropped (with a note)."""
+    - search_terms about another family are dropped (with a note);
+    - product_types: the word per store for Shopify's product type."""
     brief = dict(brief or {})
-    fams_from_type = _light_type_families(product_type, placement_only=True)
+    fams_from_type = (_light_type_families(product_type, placement_only=True)
+                      or _light_type_families(product_type) & _LIGHT_ROLE_FAMILIES)
     types = brief.get('type') if isinstance(brief.get('type'), dict) else {}
-    fams_from_words = _light_type_families(' '.join(str(v) for v in types.values()), placement_only=True)
+    type_words = ' '.join(str(v) for v in types.values())
+    fams_from_words = _light_type_families(type_words, placement_only=True)
     fam_raw = brief.get('family')
     fam = fam_raw if isinstance(fam_raw, str) and fam_raw in _LIGHT_TYPE_FAMILIES else None
+    if not fams_from_words and (fam is None or fam in _LIGHT_ATTR_FAMILIES):
+        fams_from_words = _light_type_families(type_words) & _LIGHT_ROLE_FAMILIES
     if fams_from_type:
         fams = fams_from_type
         brief['family_source'] = 'operator'
@@ -28733,11 +29732,12 @@ def _light_brief_guard(brief, product_type=''):
         # either is legitimate.
         fams = fams_from_words if (fams_from_words and fam in fams_from_words) else ({fam} if fam else set())
         brief['family_source'] = 'model'
-    fam = sorted(fams)[0] if fams else None
+    fam = _light_main_family(fams)
     brief['family'] = fam or 'other'
     # All placement families the product names (a "plug-in wall light" is
     # plugin AND wall) — a term of any of them is legitimate.
     own = fams - _LIGHT_ATTR_FAMILIES
+    fit = _light_also(own or (_LIGHT_NIGHT_PLACES if 'night' in fams else ()))
     terms = brief.get('search_terms') if isinstance(brief.get('search_terms'), dict) else {}
     kept, dropped = {}, []
     for st, lst in terms.items():
@@ -28751,8 +29751,8 @@ def _light_brief_guard(brief, product_type=''):
             # Compare on the FAMILY, not on text: 'plugin' is a family name,
             # not a lamp word, so the text-based conflict check never fired.
             # Attribute families (portable) never conflict.
-            have = _light_type_families(t, placement_only=True)
-            if own and have and not (have & own):
+            have = _light_placements(t)
+            if fit and have and not (have & fit):
                 dropped.append(t)
             else:
                 ok.append(t)
@@ -28763,6 +29763,14 @@ def _light_brief_guard(brief, product_type=''):
     brief['features'] = [str(f).strip() for f in feats if str(f).strip()][:6]
     for k in ('what', 'placement', 'power'):
         brief[k] = str(brief.get(k) or '').strip()[:300]
+    if source_text and brief['power'].lower() in ('', 'unknown'):
+        # 'USB or 3 AA batteries': the reader said unknown, the page does not.
+        brief['power'] = _light_power_from_words(source_text, title)
+    if product_type.strip():
+        brief['power'] = _light_typed_power(_light_types_from_word(product_type) or {'power': _light_word_power(product_type)},
+                                            brief['power'])
+    if brief['family'] == 'night' and brief['power'].lower() == 'socket':
+        brief['family'], own = 'plugin', {'plugin'}
     brief['type'] = {k: str(types.get(k) or '').strip() for k in ('nl', 'de', 'com')}
     # Known family → the canonical shop word per market wins over the model's
     # near-miss; the operator's own Dutch word stays for nl when typed.
@@ -28770,9 +29778,14 @@ def _light_brief_guard(brief, product_type=''):
     canon = _LIGHT_TYPE_CANON.get(brief['family'])
     # A compound ('plug-in wall light' = plugin + wall) keeps the model's more
     # specific words; a single family gets the shop word.
+    brief['power_proven'] = _light_proven_power(brief['power'], source_text) if source_text is not None else ''
+    if brief['family'] == 'portable' and source_text is not None and brief['power_proven'] != 'rechargeable':
+        canon = _LIGHT_TYPE_PORTABLE_PLAIN         # 'oplaadbare lamp' would be a claim nobody made
     if canon and len(own) <= 1:
         for k in ('nl', 'de', 'com'):
             brief['type'][k] = canon[k]
+    elif source_text is not None and not brief['power_proven']:
+        brief['type'] = {k: _LIGHT_LEAD_POWER_RE.sub('', v) or v for k, v in brief['type'].items()}
     # The operator's own word is reported separately (the frontend tells a
     # typed word from a filled-in one by it) and is the Dutch type only when it
     # IS Dutch — 'Plug-in wall light' or 'Steckdosenlampe' typed by the operator
@@ -28780,21 +29793,203 @@ def _light_brief_guard(brief, product_type=''):
     brief['type_operator'] = product_type.strip()
     if brief['type_operator'] and not re.search(r'light|lampe|leuchte|sconce|strahler', brief['type_operator'], re.I):
         brief['type']['nl'] = brief['type_operator']
+    brief['product_types'] = _light_product_types(brief, product_type)
     return brief
+
+
+def _light_ask_json(prompt, model, max_tokens, seconds=25, tries=2, system=None):
+    """One answer from Claude as JSON, within `seconds` in total (the retry
+    included). Raises the FIRST reason when there is none."""
+    box = {}
+
+    def work():
+        for i in range(tries):
+            try:
+                kw = {'model': model, 'max_tokens': max_tokens, 'timeout': seconds,
+                      'messages': [{'role': 'user', 'content': prompt}]}
+                if system:
+                    kw['system'] = system
+                msg = _claude_client().messages.create(**kw)
+                txt = (msg.content[0].text if msg.content else '') or ''
+                m = re.search(r'\{.*\}', txt, re.S)
+                if not m:
+                    raise ValueError('the model returned no JSON')
+                got = json.loads(m.group(0))
+                if not isinstance(got, dict):
+                    raise ValueError('the model returned no JSON object')
+                box['v'] = got
+                return
+            except Exception as e:
+                box.setdefault('e', e)
+                if i + 1 < tries:
+                    time.sleep(1)
+
+    t = threading.Thread(target=work, daemon=True)
+    t.start()
+    t.join(seconds)
+    if 'v' in box:
+        return box['v']
+    raise box.get('e') or TimeoutError(f'no answer within {seconds} seconds')
+
+
+_LIGHT_GENERIC_NAME_WORDS = set(
+    'lamp lamps lampe lampen light lights lighting licht lichter leuchte leuchten verlichting beleuchtung led usb the and '
+    'a an de het een der die das und en of for with met mit new nieuw neu set pack original official shop store winkel brand '
+    'home decor deco design studio night table wall desk floor ceiling pendant cordless rechargeable wireless portable solar '
+    'outdoor garden indoor mood glow glowing modern vintage retro mini touch smart warm white black gold silver plug plugin '
+    'socket sensor nordic mushroom crystal glass wood wooden metal round moon sun star flower book reading camping lantern '
+    'default title product my your dimmable bright soft amber color colour kleur farbe sale deal bundle '
+    'by from von van bei bij company gezellig sfeer sfeervol cozy cosy thuis huis wonen living interieur interior '
+    'gemütlich zuhause wohnen hygge comfort'.split())
+_LIGHT_SHOP_TAIL = set('co gmbh bv ltd inc nl de be at ch uk us eu com global online webshop shop store official '
+                       'nederland deutschland'.split())
+_LIGHT_LAMP_WORD_RE = re.compile(r'(?:lamp(?:e|en|je|jes|s)?|leuchten?|lights?|licht(?:er|je|jes)?|verlichting|sensor)$', re.I)
+_LIGHT_NAME_LEAD = set('the a an de het een der die das led my new nieuw neu original'.split())
+
+
+def _light_name_core(name, is_model=False):
+    """The proper name in what stands there: 'Bäumlein LED Kirschblütenbaum' ->
+    'Bäumlein', 'Olva NL' -> 'Olva', 'Stekkerlamp met bewegingssensor' -> '' (that
+    is a description, and it may stand in our text)."""
+    words = [w for w in (re.sub(r'^\W+|\W+$', '', w) for w in re.sub(r'[™®©]', ' ', str(name or '')).split()) if w]
+    while words and not re.search(r'[^\W\d_]{2,}', words[0]):
+        words.pop(0)                                     # '2x Bexley'
+    if is_model:
+        # The words up to the first ordinary one ('The Nora', 'LED Nora': behind it).
+        while len(words) > 1 and words[0].lower() in _LIGHT_NAME_LEAD:
+            words.pop(0)
+        run = []
+        for w in words:
+            made_up = bool(re.search(r'[a-zà-ÿ][A-Z]', w))            # 'AuraLight' is a name
+            if not made_up and (w.lower() in _LIGHT_GENERIC_NAME_WORDS or _LIGHT_LAMP_WORD_RE.search(w)
+                                or _light_type_families(w)
+                                or (run and run[0][:1].isupper() and not w[:1].isupper())):
+                break
+            run.append(w)
+        # 'very long description': small letters and more than one word is no name.
+        return ' '.join(run) if len(run) == 1 or (2 <= len(run) <= 3 and run[0][:1].isupper()) else ''
+    while words and words[-1].lower() in _LIGHT_SHOP_TAIL:
+        words.pop()
+    if not words or len(words) > 3 or all(w.lower() in _LIGHT_GENERIC_NAME_WORDS for w in words):
+        return ''
+    return ' '.join(words)
+
+
+def _light_only_lamp_word(text):
+    """'Tafellampen', 'wandlamp': a plain word for a kind of lamp and nothing else."""
+    t = str(text or '').strip()
+    return any(rx.fullmatch(t) for rx in _LIGHT_TYPE_RES.values())
+
+
+def _light_source_names(brief, hints, source_text, product_title):
+    """What the OTHER shop calls itself and its lamp: never to appear in our copy.
+    Live texts still said 'Nora lamp', 'LunaGlowy' and 'Solarwonder' (measured
+    2026-12-02). Names from the model count only when they stand on the page."""
+    hints = hints if isinstance(hints, dict) else {}
+    page = f'{product_title} {source_text}'.lower()
+    out = []
+
+    def add(name, on_page=False, is_model=False):
+        n = _light_name_core(name, is_model)
+        if len(n) < 3 or len(n) > 40 or 'light supplier' in n.lower() or 'lightsupplier' in n.lower():
+            return
+        if on_page and n.lower() not in page:
+            return
+        if n.lower() not in {x.lower() for x in out}:
+            out.append(n)
+
+    names = brief.get('names') if isinstance(brief.get('names'), dict) else {}
+    add(names.get('model'), on_page=True, is_model=True)
+    if out and ' ' in out[0]:
+        # 'Nora Pro' is also just 'Nora'.
+        first = out[0].split()[0]
+        if len(first) >= 4 and first.lower() not in _LIGHT_GENERIC_NAME_WORDS:
+            out.append(first)
+    add(names.get('brand'), on_page=True)
+    # A shop called Tafellampen or wandlamp.example: that is our word as well. Only when the
+    # lamp word is ALL there is: 'Lampenwonder' is a name.
+    vendor = ' '.join(str(hints.get('vendor') or '').split())
+    if not _light_only_lamp_word(vendor):
+        add(vendor)
+    host = re.sub(r'^https?://', '', str(hints.get('domain') or '').strip().lower()).split('/')[0]
+    labels = [x for x in host.split('.') if x and x != 'www']
+    if len(labels) >= 2 and not host.endswith('.myshopify.com'):
+        label = labels[-3] if len(labels) > 2 and len(labels[-2]) <= 3 else labels[-2]
+        if len(label) >= 5 and not all(w in _LIGHT_GENERIC_NAME_WORDS for w in re.findall(r'[a-z]+', label)) \
+                and not _light_only_lamp_word(label):
+            add(label)
+    return out[:6]
+
+
+def _light_source_name_hits(text, names, own_names=()):
+    """The other shop's names that stand in `text`. Words of our own lamp name do
+    not count: 'PLUGIFY Aora' may say Aora."""
+    t = str(text or '')
+    own = {w.lower() for n in own_names for w in re.findall(r"[^\W\d_]{2,}", str(n or ''))}
+    out = []
+    for n in names or []:
+        words = str(n or '').split()
+        if not words or all(w.lower() in own for w in re.findall(r"[^\W\d_]{2,}", str(n))):
+            continue
+        pat = r'(?<!\w)' + r'[\s-]+'.join(re.escape(w) for w in words) + r'(?!\w)'
+        # A short single word can be an ordinary word ('Glow'), so there the
+        # capitals must match; longer or several words are a name in any spelling.
+        if len(words) > 1 or len(words[0]) >= 7:
+            hit = re.search(pat, t, re.I)
+        else:
+            hit = any(re.search(r'(?<!\w)' + re.escape(v) + r'(?!\w)', t)
+                      for v in {words[0], words[0].capitalize(), words[0].upper()} if v[:1].isupper())
+        if hit:
+            out.append(n)
+    return out
+
+
+def _light_hint_lines(hints):
+    """The other shop's own labels, as extra words for the reader."""
+    hints = hints if isinstance(hints, dict) else {}
+    tags = hints.get('tags')
+    tags = ', '.join(str(x) for x in tags[:12]) if isinstance(tags, list) else str(tags or '')
+    opts = hints.get('options')
+    opts = '; '.join(str(x) for x in opts[:4]) if isinstance(opts, list) else str(opts or '')
+    rows = [('Category the shop gave it', hints.get('product_type')), ('Tags', tags),
+            ('Page address', hints.get('handle')), ('Options', opts), ('Shop', hints.get('vendor'))]
+    out = [f'{k}: {" ".join(str(v).split())[:200]}' for k, v in rows if str(v or '').strip()]
+    return ('Labels from the page (a hint, may be wrong): ' + ' | '.join(out) + '\n') if out else ''
+
+
+def _light_brief_from_words(source_text, product_title, hints, typed):
+    """The brief without Claude: only what the words on the page say. None when
+    they name no lamp at all."""
+    hints = hints if isinstance(hints, dict) else {}
+    tags = hints.get('tags')
+    # What says most about THIS lamp first: a tag list names half the shop.
+    said = [_light_type_families(str(product_title or '')), _light_type_families(str(hints.get('product_type') or '')),
+            _light_type_families(str(hints.get('handle') or '').replace('-', ' ')),
+            _light_source_families(str(source_text or '')[:600]),
+            _light_type_families(' . '.join(str(x) for x in tags[:12]) if isinstance(tags, list) else str(tags or ''))]
+    fam = next((_light_main_family(f - {'portable'}) for f in said if f - {'portable'}), None) \
+        or next((_light_main_family(f) for f in said if f), None)
+    if not fam and not str(typed or '').strip():
+        return None
+    return {'family': fam or 'other', 'type': {}, 'what': '', 'placement': '',
+            'power': _light_power_from_words(source_text, product_title), 'features': [], 'search_terms': {}}
 
 
 @app.route('/api/lighting/understand', methods=['POST'])
 @require_droplet_token
 def api_lighting_understand():
     """Read the competitor's title + description and say what the product IS.
-    Body: {source_text, product_title, product_type?}. Returns the brief (see
-    _light_brief_guard) or {error}. One haiku call; nothing is stored."""
+    Body: {source_text, product_title, product_type?, hints?:{product_type, tags,
+    handle, options, vendor, domain}}. Returns the brief (see _light_brief_guard)
+    or {error}. One haiku call; nothing is stored. When Claude does not answer, the
+    words on the page decide (`checked: false`); that is said, never hidden."""
     if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
         return jsonify({'error': 'Anthropic API key missing'}), 400
     data = request.json or {}
     source_text = str(data.get('source_text') or '')[:8000]
     product_title = str(data.get('product_title') or '').strip()
     product_type = str(data.get('product_type') or '').strip()
+    hints = data.get('hints') if isinstance(data.get('hints'), dict) else {}
     if not (source_text.strip() or product_title):
         return jsonify({'error': 'no source text to read'}), 400
     fams = ', '.join(sorted(_LIGHT_TYPE_FAMILIES))
@@ -28810,27 +30005,324 @@ def api_lighting_understand():
         '"power": one of [socket, rechargeable, mains, battery, solar, unknown], '
         '"features": ["max 6 short Dutch phrases, only what the text states"], '
         '"search_terms": {"nl": ["3-5 broad terms shoppers type for THIS type, Dutch"], '
-        '"de": ["same, German"], "com": ["same, English"]}}\n'
+        '"de": ["same, German"], "com": ["same, English"]}, '
+        '"names": {"brand": "the shop\'s or brand\'s own name as the text spells it, or empty", '
+        '"model": "the proper name of this one product (like Nora), or empty; never a description"}}\n'
         "A lamp that plugs straight into a wall socket is family 'plugin' (nl 'stekkerlamp'), NOT a "
-        "table or wall lamp. A lamp you charge and carry is 'portable'.\n"
+        "table or wall lamp. A lamp you charge and carry is 'portable'. A reading lamp is 'reading', a "
+        "decorative lamp (tree, mushroom, moon…) 'mood', a chain of small lights 'string', a camping lamp "
+        "'camping', a night light that does not plug straight into a socket 'night'. A table, floor or desk "
+        "lamp keeps its own family, also when it is rechargeable.\n"
         + (f"The operator already typed the type: \"{product_type}\" — keep it unless the text clearly "
            f"contradicts it.\n" if product_type else '')
+        + _light_hint_lines(hints)
         + f"\nTitle: {product_title}\nText:\n{source_text}\n"
     )
+    note = ''
     try:
-        client = _claude_client()
-        msg = client.messages.create(model='claude-haiku-4-5-20251001', max_tokens=700,
-                                     messages=[{'role': 'user', 'content': prompt}])
-        txt = (msg.content[0].text if msg.content else '') or ''
-        m = re.search(r'\{.*\}', txt, re.S)
-        if not m:
-            raise ValueError('the model returned no JSON')
-        raw = json.loads(m.group(0))
-        brief = _light_brief_guard(raw, product_type)
+        raw = _light_ask_json(prompt, 'claude-haiku-4-5-20251001', 900, seconds=25)
     except Exception as e:
-        return jsonify({'error': f'Could not read the product: {str(e)[:160]}'}), 502
+        raw = _light_brief_from_words(source_text, product_title, hints, product_type)
+        if raw is None:
+            return jsonify({'error': f'Could not read the product: {str(e)[:160]}'}), 502
+        note = 'Claude did not answer, so this comes from the words on the page. Press Re-read to try again.'
+        print(f'[lighting] understand fell back to the words on the page: {type(e).__name__}: {str(e)[:120]}')
+    brief = _light_brief_guard(raw, product_type, f'{source_text} {product_title}', product_title)
+    brief['source_names'] = _light_source_names(brief, hints, source_text, product_title)
+    names = brief.pop('names', None)
+    # The lamp's own name on their page: what the reader says, else the word the
+    # title starts with when that is one of their names ('OLVA™ Stekkerlamp').
+    brief['source_model'] = ''
+    for word in ((names or {}).get('model') if isinstance(names, dict) else '', product_title):
+        word = _light_name_core(word, True)
+        hit = next((n for n in brief['source_names'] if n.lower() == word.lower()), '')
+        if hit:
+            brief['source_model'] = hit
+            break
+    brief['checked'] = not note
+    brief['note'] = note
     brief['ok'] = True
     return jsonify(brief)
+
+
+@app.route('/api/lighting/type_words', methods=['POST'])
+@require_droplet_token
+def api_lighting_type_words():
+    """The operator typed a lamp word: the same lamp in the other two languages.
+    Body: {word, store?: the store whose box it was typed in}. Table only, no Claude
+    call. {known: false} when the word is not in the table."""
+    data = request.get_json(silent=True) or {}
+    known = _light_types_from_word(str(data.get('word') or '')[:80], str(data.get('store') or ''))
+    return jsonify({'known': bool(known), **(known or {})})
+
+
+# ── Product names ───────────────────────────────────────────────────────────
+# venek, 2026-12-02: "product naam genereren op basis van wat staat en type
+# product". A lamp name is a prefix in capitals plus ONE short word (PLUGIFY
+# Aora). The shop menus define the prefix, so code picks it; Claude only thinks
+# up the word. The name becomes the web address and the SKU, so a name is free
+# only when ALL THREE stores could be read and none of them has it.
+LIGHT_PREFIXES = ('PLUGIFY', 'AMBIENTIFY', 'SOLARIFY', 'CAMPIFY', 'LUNIFY')
+# The German menu calls the wall lamps LUMIFY (measured 2026-12-02).
+_LIGHT_PREFIX_BY_STORE = {'LUNIFY': {'de': 'LUMIFY'}}
+LIGHT_NAME_MAX = 22                   # the longest live name
+_LIGHT_CATALOG_TTL = 300
+_LIGHT_CATALOG = {}                   # store -> (time, rows)
+_LIGHT_NAME_BAD = set('one two three four five pro copy string bundle deal sale lamp lampe licht light lights spot strip '
+                      'table wall desk floor garden solar ambient plug camp home decor shop store'.split())
+_LIGHT_NAME_BAD_PARTS = ('ify', 'lamp', 'licht', 'light', 'leucht', 'string')
+
+
+def _light_catalog(store, max_age=_LIGHT_CATALOG_TTL):
+    """[{id, title, handle, status}] of one store, every status. Raises when the
+    store cannot be read: 'could not look' is never 'free'."""
+    ent = _LIGHT_CATALOG.get(store)
+    if ent and time.time() - ent[0] < max_age:
+        return ent[1]
+    rows = [{'id': p.get('id'), 'title': str(p.get('title') or ''), 'handle': str(p.get('handle') or ''),
+             'status': str(p.get('status') or '')}
+            for p in _light_products_all(store, 'id,title,handle,status')]
+    _LIGHT_CATALOG[store] = (time.time(), rows)
+    return rows
+
+
+def _light_catalogs(max_age=_LIGHT_CATALOG_TTL):
+    """({store: rows}, {store: why it could not be read}) for all three stores."""
+    good, bad = {}, {st: 'this store is not connected' for st in ('nl', 'de', 'com') if st not in LIGHT_TOKENS}
+
+    def one(st):
+        try:
+            good[st] = _light_catalog(st, max_age)
+        except Exception as e:
+            bad[st] = str(e)[:120] or type(e).__name__
+
+    threads = [threading.Thread(target=one, args=(st,), daemon=True) for st in ('nl', 'de', 'com') if st in LIGHT_TOKENS]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(45)
+    for st in ('nl', 'de', 'com'):
+        if st not in good and st not in bad:
+            bad[st] = 'no answer within 45 seconds'
+    return dict(good), dict(bad)
+
+
+def _light_plain(text):
+    """Letters and digits only, no accents, lower case: 'Bäumlein' -> 'baumlein'."""
+    return re.sub(r'[^a-z0-9]', '', _publish_strip_diacritics(str(text or '')).lower())
+
+
+def _light_name_parts(title):
+    """('PLUGIFY', 'Aora') / ('', 'Namlan'). A long descriptive title has no name
+    word: ('', '')."""
+    words = str(title or '').split()
+    if len(words) >= 2 and re.fullmatch(r'[A-ZÀ-Þ]{3,}[™®]?', words[0]):
+        return re.sub(r'[™®]', '', words[0]), ' '.join(words[1:])
+    return ('', ' '.join(words)) if 1 <= len(words) <= 2 else ('', '')
+
+
+def _light_name_check(name, catalogs, failed, word_only=False):
+    """{status, taken, close, unreadable}: is this lamp name free?
+    taken   = the same web address or title exists (in `taken`: where);
+    close   = the second word is used under another prefix, or one name sits
+              inside the other (campaign matching looks for words inside words);
+    unknown = nothing found, but not every store could be read."""
+    slug = _light_slug(name)
+    word = _light_plain(_light_name_parts(name)[1] or name)
+    taken, close, seen = [], [], set()
+    for st in ('nl', 'de', 'com'):
+        for p in catalogs.get(st) or []:
+            row = {'store': st, 'title': p['title'], 'status': p['status'], 'id': p['id']}
+            if slug and (p['handle'] == slug or _light_slug(p['title']) == slug):
+                taken.append(row)
+                continue
+            other = _light_plain(_light_name_parts(p['title'])[1])
+            if len(other) < 3 or len(word) < 3:
+                continue
+            why = ('same word' if other == word else
+                   'one name is inside the other' if len(other) >= 4 and len(word) >= 4
+                   and (other in word or word in other) else '')
+            if why and p['title'] not in seen:
+                seen.add(p['title'])
+                close.append({**row, 'why': why})
+    status = 'taken' if taken else 'unknown' if failed else 'close' if close else 'free'
+    return {'name': name, 'handle': slug, 'status': status, 'taken': taken, 'close': close[:6],
+            'unreadable': dict(failed)}
+
+
+def _light_one_edit(a, b):
+    """True when two words differ by at most one letter (Nora / Sora)."""
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) > len(b):
+        a, b = b, a
+    i = 0
+    while i < len(a) and a[i] == b[i]:
+        i += 1
+    return a[i + (len(a) == len(b)):] == b[i + 1:]
+
+
+def _light_prefix_for(brief):
+    """(prefix, why). '' = a wired lamp has no prefix; None = the power is not
+    known, so the operator picks."""
+    brief = brief if isinstance(brief, dict) else {}
+    fam, power = brief.get('family'), str(brief.get('power') or '').lower()
+    if fam == 'plugin':
+        return 'PLUGIFY', 'it goes straight into the socket'
+    if fam == 'camping':
+        return 'CAMPIFY', 'a camping lamp'
+    if power == 'solar':
+        return 'SOLARIFY', 'it runs on the sun'
+    if power in ('rechargeable', 'battery', 'cordless') or fam == 'portable':
+        return ('LUNIFY', 'a cordless wall lamp') if fam == 'wall' else ('AMBIENTIFY', 'a cordless lamp')
+    if power in ('mains', 'socket'):
+        return '', 'a wired lamp has no prefix'
+    return None, 'the page does not say how it is powered'
+
+
+def _light_prefixes_per_store(prefix):
+    return {st: _LIGHT_PREFIX_BY_STORE.get(prefix, {}).get(st, prefix or '') for st in ('nl', 'de', 'com')}
+
+
+def _light_word_problem(word, prefix, catalogs, failed, source_words):
+    """Why this word may not be the second word of a lamp name ('' = fine)."""
+    w = str(word or '').strip()
+    plain = _light_plain(w)
+    if not re.fullmatch(r'[A-Za-z]{4,8}', w):
+        return 'not one word of 4 to 8 plain letters'
+    if plain in _LIGHT_NAME_BAD or any(x in plain for x in _LIGHT_NAME_BAD_PARTS):
+        return 'a lamp word'
+    for s in source_words:
+        if s and (_light_one_edit(s, plain) or (len(s) >= 4 and (s in plain or plain in s))):
+            return 'too close to the other shop'
+    title = f'{prefix} {_light_cap(w.lower())}'.strip()
+    if len(title) > LIGHT_NAME_MAX:
+        return 'too long'
+    chk = _light_name_check(title, catalogs, {})
+    if chk['taken'] or chk['close']:
+        return 'already used'
+    return ''
+
+
+_LIGHT_NAME_STYLE = {
+    'PLUGIFY': 'short invented words (Aora, Luno)',
+    'AMBIENTIFY': 'soft invented words (Velora, Lumira, Pytho, Galina)',
+    'SOLARIFY': 'plain outdoor things (Flame, Cube, Leaf, Barus)',
+    'CAMPIFY': 'outdoor words (Skylamp, Luminax, Lantern)',
+    'LUNIFY': 'very short words (Boca, Cona)',
+    '': 'one invented or foreign-sounding word (Namlan, Luella, Skovlys, Mellan)',
+}
+
+
+@app.route('/api/lighting/names', methods=['POST'])
+@require_droplet_token
+def api_lighting_names():
+    """Name ideas for a new lamp. Body: {product_title, source_text, brief, hints,
+    prefix?: 'PLUGIFY'|''|null, exclude?: [words]}. The prefix follows from what the
+    lamp is (or is the one the operator picked); Claude gives words; code throws out
+    every word that is taken in any store, breaks a house rule or leans on the other
+    shop's name. A store that cannot be read makes a name 'unknown', never 'free'."""
+    if not ANTHROPIC_KEY or ANTHROPIC_KEY == 'VOELINJEYHIER':
+        return jsonify({'error': 'Anthropic API key missing'}), 400
+    data = request.get_json(silent=True) or {}
+    read = data.get('brief') if isinstance(data.get('brief'), dict) else {}
+    brief = _light_brief_as_typed(read, _light_typed_types(data) or read.get('product_types'))
+    hints = data.get('hints') if isinstance(data.get('hints'), dict) else {}
+    title = str(data.get('product_title') or '').strip()[:200]
+    source_text = str(data.get('source_text') or '')[:3000]
+    rule_prefix, why = _light_prefix_for(brief)
+    picked = data.get('prefix')
+    prefix = picked.strip().upper() if isinstance(picked, str) else rule_prefix
+    out = {'prefix': prefix, 'prefix_why': why, 'rule_prefix': rule_prefix, 'prefixes': list(LIGHT_PREFIXES),
+           'prefix_per_store': _light_prefixes_per_store(prefix), 'names': [], 'page_name': None, 'unreadable': {}}
+    if prefix is None:
+        return jsonify(out)                     # the operator picks the prefix first
+    if not re.fullmatch(r'[A-Z]{0,12}', prefix):
+        return jsonify({'error': 'a prefix is letters only'}), 400
+    catalogs, failed = _light_catalogs()
+    out['unreadable'] = failed
+    given = [str(n) for n in (brief.get('source_names') or []) if str(n).strip()]
+    names = given or _light_source_names(brief, hints, source_text, title)
+    source_words = {_light_plain(w) for n in names for w in ([n] + n.split())} - {''}
+    source_words = {w for w in source_words if len(w) >= 3 and w not in _LIGHT_GENERIC_NAME_WORDS}
+    exclude = {_light_plain(w) for w in (data.get('exclude') or [])[:60]}
+    used = sorted({_light_plain(_light_name_parts(p['title'])[1]) for rows in catalogs.values() for p in rows} - {''})
+    prompt = (
+        'You name lamps for a webshop. A lamp name is ' + (f'the prefix {prefix} plus ' if prefix else '')
+        + 'ONE invented word. The same name is used in the Netherlands, Germany and English-speaking countries.\n'
+        f'House style for this group: {_LIGHT_NAME_STYLE.get(prefix, _LIGHT_NAME_STYLE["AMBIENTIFY"])}.\n\n'
+        f'The lamp: {str(brief.get("what") or "")[:300]}\n'
+        f'Type: {json.dumps(_light_typed_types(data) or brief.get("product_types") or brief.get("type") or {}, ensure_ascii=False)}\n'
+        f'Features: {"; ".join(str(f) for f in (brief.get("features") or [])[:6])}\n'
+        f'What the page says (the start): {re.sub(chr(92) + "s+", " ", title + ". " + source_text)[:900]}\n\n'
+        'Give 16 different words. Every word: 4 to 8 letters, only a-z, easy to say in Dutch, German and English, and it '
+        'fits how THIS lamp looks, what its light does or where it stands. Vary: shape, light, material, place, mood. '
+        'Not a word for a lamp or light (lamp, licht, light, glow), not a person from the list below, no existing lamp '
+        'brand, nothing with "ify", no rude meaning in any of the three languages.\n'
+        + (f'Never use or resemble these names of the other shop: {", ".join(sorted(source_words))}.\n' if source_words else '')
+        + f'Already used, do not use or resemble: {", ".join(used)[:2500]}.\n'
+        + (f'Also not: {", ".join(sorted(exclude))}.\n' if exclude else '')
+        + 'Answer JSON only: {"words": [{"word": "Nivo", "why": "max 6 English words: why it fits"}]}')
+    try:
+        got = _light_ask_json(prompt, 'claude-sonnet-4-6', 1100, seconds=40)
+    except Exception as e:
+        return jsonify({'error': f'Could not think up names: {str(e)[:140]}'}), 502
+    words = got.get('words') if isinstance(got.get('words'), list) else []
+    rejected, kept = {}, []
+    for item in words:
+        w = str((item.get('word') if isinstance(item, dict) else item) or '').strip()
+        if not w or _light_plain(w) in exclude or _light_plain(w) in {_light_plain(k['word']) for k in kept}:
+            continue
+        problem = _light_word_problem(w, prefix, catalogs, failed, source_words)
+        if problem:
+            rejected[w] = problem
+            continue
+        # Two ideas that look alike are one idea.
+        if any(_light_one_edit(_light_plain(w), _light_plain(k['word'])) for k in kept):
+            continue
+        word = _light_cap(w.lower())
+        kept.append({'name': f'{prefix} {word}'.strip(), 'word': word,
+                     'why': ' '.join(str((item or {}).get('why') or '').split())[:60] if isinstance(item, dict) else '',
+                     'status': 'unknown' if failed else 'free'})
+        if len(kept) >= 5:
+            break
+    out['names'] = kept
+    out['rejected'] = rejected
+    page_word = re.sub(r"[^A-Za-zÀ-ÿ]", '', str(brief.get('source_model') or ''))
+    if 3 <= len(page_word) <= 12:
+        word = _light_cap(page_word.lower())
+        chk = _light_name_check(f'{prefix} {word}'.strip(), catalogs, failed)
+        out['page_name'] = {'name': chk['name'], 'word': word, 'status': chk['status'],
+                            'taken': chk['taken'][:3], 'close': chk['close'][:3],
+                            'warning': "this is the other shop's own word"}
+    return jsonify(out)
+
+
+@app.route('/api/lighting/name_check', methods=['POST'])
+@require_droplet_token
+def api_lighting_name_check():
+    """Is this name free? Body: {name, names?:{store: name}, fresh?}. Per store:
+    free | taken (there) | elsewhere (taken in another store: fine when it is the
+    same lamp) | close | unknown (that store could not be read)."""
+    data = request.get_json(silent=True) or {}
+    base = str(data.get('name') or '').strip()[:120]
+    per = data.get('names') if isinstance(data.get('names'), dict) else {}
+    if not base and not per:
+        return jsonify({'error': 'no name to check'}), 400
+    catalogs, failed = _light_catalogs(0 if data.get('fresh') else _LIGHT_CATALOG_TTL)
+    out = {}
+    for st in ('nl', 'de', 'com'):
+        name = str(per.get(st) or base).strip()[:120]
+        if not name:
+            continue
+        chk = _light_name_check(name, catalogs, {})
+        here = [t for t in chk['taken'] if t['store'] == st]
+        status = ('taken' if here else 'unknown' if st in failed else 'elsewhere' if chk['taken'] else
+                  'close' if chk['close'] else 'free')
+        out[st] = {'name': name, 'status': status, 'taken': chk['taken'][:4], 'close': chk['close'][:4]}
+    return jsonify({'stores': out, 'unreadable': failed})
 
 
 _LIGHT_EDITOR_SYSTEM = {
@@ -28961,7 +30453,17 @@ def api_lighting_generate():
     keywords      = [k for k in keywords if k not in type_dropped]
     only_field    = (data.get('only_field') or '').strip()
     lang_nl, lang_en = LIGHT_LANG_LABEL.get(store, ('Nederlands', 'Dutch'))
-    type_local    = ((brief.get('type') or {}).get(store) if isinstance(brief.get('type'), dict) else '') or product_type
+    # The word for THIS store: what the operator sees in the type fields, else the
+    # brief's own word.
+    types_given   = _light_typed_types(data)
+    type_local    = (types_given.get(store)
+                     or ((brief.get('type') or {}).get(store) if isinstance(brief.get('type'), dict) else '')
+                     or product_type)
+    foreign_names = [str(n) for n in (brief.get('source_names') or []) if str(n).strip()][:8] \
+        if isinstance(brief.get('source_names'), list) else []
+    own_words     = {w.lower() for w in re.findall(r"[^\W\d_]{2,}", product_name)}
+    foreign_names = [n for n in foreign_names
+                     if not all(w.lower() in own_words for w in re.findall(r"[^\W\d_]{2,}", n))]
 
     # Specs die de CONCURRENT zelf noemt — alleen die mogen terugkomen.
     # Let op: dit zijn GENORMALISEERDE claims ('w7', 'k2700'), geen letterlijke
@@ -28981,10 +30483,15 @@ def api_lighting_generate():
         'geen lumen, geen IP-rating, geen kleurtemperatuur (Kelvin), geen fitting (E27/GU10), '
         'geen "dimbaar". Beschrijf alleen wat je op de foto en in de tekst ziet.'
     )
+    if any(re.fullmatch(r'ip[0-9x][1-4]', c) for c in known_specs):
+        # IP44 is splash proof; the writer called it 'waterdicht'.
+        spec_rule += (' Deze IP-klasse is spatwaterdicht (de: spritzwassergeschützt, en: splash-proof): schrijf NOOIT '
+                      '"waterdicht", "wasserdicht" of "waterproof".')
 
     # What may be claimed = the source + what the brief read from it
     # (_light_claim_source); publish and the live check use exactly the same.
-    claim_source = _light_claim_source(source_text, product_title, product_type, brief)
+    claim_source = _light_claim_source(source_text, product_title,
+                                       ' '.join([product_type] + list(types_given.values())), brief)
     socket_product = _light_is_socket_product(brief, families)
     source_thin = len(re.sub(r'\s+', ' ', source_text).strip()) < 80
     source_rule = (
@@ -29012,16 +30519,21 @@ def api_lighting_generate():
                 'natural idiom, no Dutch or German loanwords, British or American spelling consistently.'),
     }
     natural_rule = _GLOSS.get(store, _GLOSS['nl'])
+    # Live texts said 'Nora lamp' and 'Solarwonder', the other shop's names
+    # (measured 2026-12-02).
+    names_rule = (f'\n- Noem NOOIT een naam van de andere winkel: {", ".join(foreign_names)}. Onze lamp heet alleen '
+                  f'"{product_name}"' if foreign_names else '')
     type_line = (f'Het producttype is: {product_type or type_local}'
                  + (f' (in het {lang_nl}: {type_local})' if type_local and type_local != product_type else '')
                  + '. Beschrijf het als precies dat type — noem het nooit een ander soort lamp (geen tafellamp, '
                    'hanglamp, wandlamp… als het dat niet is), ook niet als een keyword of het voorbeeld dat suggereert.\n'
                  if (product_type or type_local) else '')
     brief_line = ''
+    power_said = _light_brief_as_typed(brief, types_given or {'nl': product_type}).get('power')
     if brief.get('what'):
         brief_line = ('Wat dit product IS (gelezen uit de bron bij import):\n'
                       f"- {brief.get('what')}\n"
-                      + (f"- Voeding: {brief.get('power')}\n" if brief.get('power') else '')
+                      + (f"- Voeding: {power_said}\n" if power_said else '')
                       + (f"- Plaatsing: {brief.get('placement')}\n" if brief.get('placement') else '')
                       + (('- Kenmerken: ' + '; '.join(brief.get('features') or []) + '\n') if brief.get('features') else ''))
     prompt = f"""Je bent productschrijver voor een verlichtingswinkel (The Light Supplier).
@@ -29051,7 +30563,7 @@ Regels:
 - Direct en warm, spreek de lezer aan met "je". Geen loze superlatieven, geen uitroeptekens-spam
 - Kleur/finish MAG je noemen (dit product heeft één beschrijving, kleuren zijn varianten)
 - {spec_rule}
-- {natural_rule}
+- {natural_rule}{names_rule}
 
 Geef ook:
 - meta_description: max 155 tekens, SEO voor {language}, verwerk 1-2 keywords natuurlijk
@@ -29136,6 +30648,9 @@ Antwoord uitsluitend als geldig JSON:
                 out, wrong_lang, others, claims = out2, wrong2, others2, claims2
     except Exception as e:
         return jsonify({'error': f'Generation failed: {str(e)[:160]}'}), 502
+    if not str(out.get(need) or '').strip():
+        # An empty card looks like a finished one.
+        return jsonify({'error': 'Claude gave no text back. Press Generate again.'}), 502
 
     # Eindredactie door een "moedertaalspreker": anglicismen, letterlijke
     # vertalingen en kromme zinnen eruit, inhoud gelijk. De redacteur mag geen
@@ -29187,102 +30702,468 @@ Antwoord uitsluitend als geldig JSON:
     out['conflicting_claims'] = conflicts      # bron zegt het TEGENDEEL
     out['claim_where'] = found.get('where', {})
     out['source_specs'] = known_specs
+    out['source_name_hits'] = _light_source_name_hits(blob, foreign_names, [product_name])
     if unverified or conflicts:
         print(f'[lighting] {product_name!r}: unverified={unverified} conflicting={conflicts}')
     return jsonify(out)
 
 
-# ── Bundel-suggestie bij import (Kaching blijft leidend) ────────────────────
-# Kaching heeft geen API en bewaart zijn deals in app-eigen opslag (geverifieerd:
-# niets in product- of shop-metafields). MAAR de app rendert zijn config wel als
-# JSON in de productpagina. Dus: de bundel van een concurrent UITLEZEN kan, en de
-# eigen bundel TOEWIJZEN gebeurt via de collectie waar de deal op staat.
+# ── The competitor's bundle ─────────────────────────────────────────────────
+# venek, 2026-12-02: take over the competitor's bundle, or make our own, so Claude
+# can put it in Kaching. Every app writes "how many for what price" in its own way;
+# here they all become rows of pieces + percent. Percentages are worked out from the
+# LIVE price of one piece, never taken from the shop's own texts ("SAVE 50%" was
+# wrong on several shops). Measured on 28 shops: our server often gets a 429 where
+# the operator's browser reads the page, so the browser sends the parts that matter.
+# Four answers that are never mixed up: found / no bundle / an app without a deal (or
+# one we cannot read) / could not read the page.
+# [^<>]: a page with thousands of '<script ' that never close took half a minute.
+_CB_DEAL_RE = re.compile(r'<script([^<>]{0,1500}\bkaching-bundles-deal-block-settings\b[^<>]{0,1500})>(.*?)</script>', re.S)
+_CB_CFG_RE = re.compile(r'<script[^<>]{0,1500}\bid="kaching-bundles-config"[^<>]{0,1500}>(.*?)</script>', re.S)
+_CB_PROD_RE = re.compile(r'<script([^<>]{0,1500}\bkaching-bundles-product\b[^<>]{0,1500})>(.*?)</script>', re.S)
+_CB_APPS = (                          # marks that mean "this bundle app is on the page"
+    ('Kaching', r'kaching-bundles-deal-block-settings|shopify://apps/kaching-bundles/'),
+    ('Fast Bundle', r'shopify://apps/fast-bundle-upsell/|FastBundleConf'),
+    ('Releasit', r'_RSI_COD_FORM_QUANTIY_OFFERS'),
+    ('Wide Bundles', r'widebundle\.com/scripttag|wideBundle_targetProduct'),
+    ('Bundler', r'shopify://apps/bundler-bundles-app/|cdn-bundler\.nice-team\.net'),
+    ('Pumper', r'shopify://apps/pumper-bundles/|profit-pumper-bundles-'),
+    ('Vitals', r'id="bundle-volume-discounts"'),      # the word 'vitals' alone is no proof
+    ('FoxKit', r'foxkit-upsell-bundles-'),
+    ('Selleasy', r'lb-upsell|shopify://apps/selleasy'),
+    ('Rebolt', r'rebolt[_-]?bundles'),
+    ('Zoorix', r'zoorix'),
+)
+_CB_MAX_HTML = 3_000_000
 
-def _bundle_tiers_from_html(html):
-    """Staffels uit een productpagina: [{'qty', 'discount', 'type'}]. Leeg als de
-    winkel geen leesbare bundel-app draait."""
-    m = re.search(r'kaching-bundles-deal-block-settings[^>]*>\s*(\{.*?\})\s*</script>',
-                  html or '', re.S)
-    if not m:
-        return [], None
+
+def _cb_num(v):
+    """'12,5' / '12.5' / 12 -> float. None when it is no number."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v == v and abs(v) < 1e9 else None
+    s = str(v).strip().replace(' ', '').replace('%', '')
+    if ',' in s and '.' not in s:
+        s = s.replace(',', '.')
     try:
-        bars = (json.loads(m.group(1)).get('dealBars') or [])
-    except Exception:
-        return [], 'Kaching'
-    out = []
-    for b in bars:
+        f = float(s)
+    except ValueError:
+        return None
+    return f if f == f and abs(f) < 1e9 else None
+
+
+def _cb_int(v, default=None):
+    f = _cb_num(v)
+    return int(f) if f is not None and f == int(f) else default
+
+
+def _cb_json(raw):
+    """Parsed JSON (also when the page escaped it as HTML), or None."""
+    import html as _htmlmod
+    raw = (raw or '').strip()
+    for s in (raw, _htmlmod.unescape(raw)):
         try:
-            qty = int(b.get('quantity') or 0)
-        except (TypeError, ValueError):
+            return json.loads(s) if s else None
+        except ValueError:
             continue
-        try:
-            val = float(b.get('discountValue') or 0)
-        except (TypeError, ValueError):
-            val = 0.0
-        if qty >= 1:
-            out.append({'qty': qty, 'discount': round(val), 'type': b.get('discountType') or 'default'})
-    out.sort(key=lambda x: x['qty'])
-    return out, 'Kaching'
-
-
-def _bundle_app_hint(html):
-    """Welke bundel-app draait hier, als we de staffels NIET kunnen lezen."""
-    for name, pat in (('Vitals', r'vitals'), ('Rebolt', r'rebolt[_-]?bundles'),
-                      ('UpCart', r'upcart'), ('Selleasy', r'selleasy'),
-                      ('Zoorix', r'zoorix'), ('Bold Bundles', r'bold[_-]?bundle')):
-        if re.search(pat, html or '', re.I):
-            return name
     return None
 
 
-_NUM_RE = re.compile(r'\d+')
+def _cb_attr(attrs, name):
+    m = re.search(name + r'="([^"]*)"', attrs or '')
+    return m.group(1) if m else None
 
 
-def _bundle_match_score(collection_name, tiers):
-    """Hoe goed past een eigen bundel-collectie bij de staffels van de concurrent?
+def _cb_balanced(s, start):
+    """The [..] or {..} that starts at `start`, quotes respected. None when it never closes."""
+    if start < 0:
+        return None
+    depth, quoted, esc = 0, False, False
+    for p in range(start, min(len(s), start + 600_000)):
+        c = s[p]
+        if quoted:
+            if esc:
+                esc = False
+            elif c == '\\':
+                esc = True
+            elif c == '"':
+                quoted = False
+        elif c == '"':
+            quoted = True
+        elif c in '[{':
+            depth += 1
+        elif c in ']}':
+            depth -= 1
+            if depth == 0:
+                return s[start:p + 1]
+    return None
 
-    De namen zijn door de eigenaar bedacht ('Bundel 2+4 · 25/38%'), dus we scoren
-    op de GETALLEN die erin staan: aantallen wegen zwaarder dan kortingen, want
-    '2 en 4 stuks' is de kern van het aanbod. Transparant: de UI toont waarom.
-    """
-    nums = {int(x) for x in _NUM_RE.findall(collection_name or '')}
-    if not nums or not tiers:
-        return 0, []
-    score, why = 0, []
-    for t in tiers:
-        if t['qty'] > 1 and t['qty'] in nums:
-            score += 3
-            why.append(f"{t['qty']}x")
-        if t['discount'] and t['discount'] in nums:
-            score += 2
-            why.append(f"{t['discount']}%")
-    return score, why
+
+def _cb_row(label, qty, kind, value, unit, badge=False, preselect=False):
+    """One row: what `qty` pieces cost and how much cheaper that is per piece.
+    kind: none | percent | each (off every piece) | off_total | total."""
+    total = pct = None
+    value = value or 0.0
+    if kind == 'none' or (kind != 'total' and not value):
+        pct = 0.0
+        total = unit * qty if unit else None
+    elif kind == 'percent':
+        pct = value
+        total = unit * qty * (1 - value / 100) if unit else None
+    elif kind == 'each':
+        total = (unit - value) * qty if unit else None
+    elif kind == 'off_total':
+        total = unit * qty - value if unit else None
+    elif kind == 'total':
+        total = value
+    if pct is None and total is not None and unit:
+        pct = 100 * (1 - total / (unit * qty))
+    return {'label': ' '.join(str(label or '').split())[:80], 'qty': qty, 'total': total, 'pct': pct,
+            'badge': bool(badge), 'preselect': bool(preselect)}
+
+
+def _cb_kaching_discount(kind, value):
+    """Kaching's own words. 'default' = no discount, whatever old number is left in
+    the value (40.99 on our own .com row)."""
+    v = _cb_num(value)
+    if kind in (None, '', 'default') or v is None:
+        return 'none', 0.0
+    return {'percentage': 'percent', 'amount': 'each', 'specific': 'total'}.get(str(kind), 'unknown'), v
+
+
+def _cb_kaching(page, unit, pid):
+    """None = Kaching is not on this page. Else {state, rows, notes}."""
+    blocks = _CB_DEAL_RE.findall(page)
+    if not blocks:
+        return None
+    m = _CB_CFG_RE.search(page)
+    cfg = _cb_json(m.group(1)) if m else {}
+    cfg = cfg if isinstance(cfg, dict) else {}
+    prods, main = {}, None
+    for attrs, raw in _CB_PROD_RE.findall(page):
+        p = _cb_json(raw)
+        key = _cb_attr(attrs, 'data-product-id')
+        if key and isinstance(p, dict):
+            prods[key] = p
+            if 'data-main="true"' in attrs:
+                main = key
+    # The page's own number before the one we were sent: the import makes one up when
+    # the shop does not give its product data.
+    me = str(cfg.get('productId') or main or pid or '')
+    prod = prods.get(me) or {}
+    notes = []
+    # The page's own price is in the same currency as the deal; the product .json can
+    # be in another one.
+    variants = [v for v in (prod.get('variants') or []) if isinstance(v, dict)]
+    prices = [(_cb_num(v.get('price')) or 0) / 100 for v in variants]
+    prices = [p for p in prices if p > 0]
+    if prices:
+        sel = next((v for v in variants if v.get('id') == prod.get('selectedVariantId')), None)
+        unit = ((_cb_num(sel.get('price')) or 0) / 100 if sel else 0) or prices[0]
+        if len(set(prices)) > 1:
+            notes.append('Their variants have different prices. The percentages are for the first one.')
+    deals, broken, other, seen = [], 0, 0, set()
+    for attrs, raw in blocks:
+        if not (raw or '').strip():
+            continue
+        deal = _cb_json(raw)
+        if not isinstance(deal, dict):
+            broken += 1
+            continue
+        bpid = _cb_attr(attrs, 'data-product-id')
+        market, here = _cb_attr(attrs, 'data-market-id') or deal.get('marketId'), cfg.get('marketId')
+        sel_ids = [str(x) for x in deal.get('selectedProductIds') or []]
+        not_ids = [str(x) for x in deal.get('excludedProductIds') or []]
+        vis = deal.get('blockVisibility')
+        cols = {str(x) for x in deal.get('selectedCollectionIds') or []}
+        not_cols = {str(x) for x in deal.get('excludedCollectionIds') or []}
+        mine = {str(x) for x in prod.get('collectionIds') or []}
+        if ((me and bpid and bpid != me)
+                or (market and here and str(market) != str(here))
+                or (here and str(here) in [str(x) for x in deal.get('excludedMarketIds') or []])
+                or (me and vis == 'selected-products' and sel_ids and me not in sel_ids)
+                or (vis == 'excluded-products' and ((me and me in not_ids) or not_cols & mine))
+                or (vis == 'selected-collections' and cols and 'collectionIds' in prod and not cols & mine)):
+            other += 1
+            continue
+        key = (deal.get('id'), deal.get('versionId'))
+        if key != (None, None) and key in seen:
+            continue
+        seen.add(key)
+        deals.append(deal)
+    if not deals:
+        if broken:
+            return {'state': 'app_unreadable', 'rows': [], 'notes': []}
+        return {'state': 'app_present_no_deal', 'rows': [],
+                'notes': ['The bundle on their page is for another product or country.'] if other else []}
+    if len(deals) > 1:
+        # Kaching's own order: the deal of this lamp goes before one for the whole shop.
+        order = ('selected-products', 'selected-collections', 'excluded-products', 'all-products')
+        deals.sort(key=lambda x: (order.index(x['blockVisibility']) if x.get('blockVisibility') in order else len(order),
+                                  not x.get('marketId')))
+        notes.append(f'{len(deals)} of their deals fit this lamp. This is the first one: check it on their page.')
+    elif cfg.get('abTestsRunning'):
+        notes.append('They are testing different bundles. Other visitors may see another one.')
+    deal = deals[0]
+    # Kaching's own rule: an amount is in the deal's currency, else in the shop's own.
+    rate, cur, here_cur = _cb_num(cfg.get('currencyRate')) or 1.0, deal.get('currency'), cfg.get('marketCurrencyCode')
+    if isinstance(cur, dict):
+        rate = (1.0 if not here_cur or cur.get('currencyCode') == here_cur
+                else rate / (_cb_num(cur.get('currencyRate')) or 1.0))
+
+    def money(kind, v):
+        return v * rate if kind in ('each', 'total') else v
+
+    badge_ids = {(b.get('attachedTo') or {}).get('dealBarId') for b in deal.get('badges') or []
+                 if isinstance(b, dict) and isinstance(b.get('attachedTo'), dict)} - {None}
+    rows, skipped = [], 0
+    for n, b in enumerate([x for x in deal.get('dealBars') or [] if isinstance(x, dict)], 1):
+        typ = b.get('dealBarType') or 'quantity-break'
+        label = b.get('title') or f'row {n}'
+        flags = {'badge': b.get('id') in badge_ids or bool(str(b.get('badgeText') or '').strip()),
+                 'preselect': bool(deal.get('preselectedDealBarId')) and b.get('id') == deal.get('preselectedDealBarId')}
+        if typ == 'quantity-break':
+            kind, v = _cb_kaching_discount(b.get('discountType'), b.get('discountValue'))
+            qty = _cb_int(b.get('quantity'))
+            if not qty or qty < 1 or kind == 'unknown':
+                notes.append(f'Row {n} could not be read and is left out.')
+                skipped += 1
+                continue
+            rows.append(_cb_row(label, qty, kind, money(kind, v), unit, **flags))
+        elif typ == 'bxgy':
+            buy, get = _cb_int(b.get('buyQuantity'), 0) or 0, _cb_int(b.get('getQuantity'), 0) or 0
+            bk, bv = _cb_kaching_discount(b.get('buyDiscountType'), b.get('buyDiscountValue'))
+            gt, gval = b.get('getDiscountType'), b.get('getDiscountValue')      # not filled in = free
+            gk, gv = _cb_kaching_discount('percentage' if gt is None else gt, 100 if gval is None else gval)
+            if buy < 1 or 'unknown' in (bk, gk) or (get and not unit):
+                notes.append(f'Row {n} could not be read and is left out.')
+                skipped += 1
+                continue
+            bv, gv = money(bk, bv), money(gk, gv)
+            if not get:
+                rows.append(_cb_row(label, buy, bk, bv, unit, **flags))
+                continue
+            part = _cb_row('', buy, bk, bv, unit)['total'] + _cb_row('', get, gk, gv, unit)['total']
+            rows.append(_cb_row(label, buy + get, 'total', part, unit, **flags))
+            notes.append(f'Their "buy {buy}, get {get}" is {buy + get}x here, at the same price.')
+        else:
+            notes.append(f'Row {n} is a set with other products and is left out.')
+            skipped += 1
+    return {'state': 'found' if rows else 'app_unreadable' if skipped else 'app_present_no_deal', 'rows': rows,
+            'notes': notes, 'skipped': skipped}
+
+
+_CB_WHICH = 'Their page holds offers for more lamps and we do not know which one is this lamp.'
+_CB_CHECK = 'Check on their page that this offer is for this lamp.'
+
+
+def _cb_page_pid(page, pid):
+    """The page's own product number; else the one we were sent."""
+    m = re.search(r'"rtyp":"product","rid":([0-9]+)', page)
+    return m.group(1) if m else pid
+
+
+def _cb_fastbundle(page, unit, pid):
+    i = page.find('window.FastBundleVolumeOffers=')
+    if i < 0:
+        return None
+    k = page.rfind('let s=(', 0, i)
+    offers = _cb_json(_cb_balanced(page, page.find('[', k)) if k >= 0 else '')
+    if not isinstance(offers, list) or not offers:           # empty: their other offers load later
+        return {'state': 'app_unreadable', 'rows': [], 'notes': []}
+    pid = _cb_page_pid(page, pid)
+    live = [x for x in offers if isinstance(x, dict) and x.get('enabled')]
+    if not pid and len(live) > 1:
+        return {'state': 'app_unreadable', 'rows': [], 'notes': [_CB_WHICH]}
+    for o in live:
+        item = o.get('item') if isinstance(o.get('item'), dict) else {}
+        if pid and item.get('type') == 'product' and str(item.get('item_id')) != str(pid):
+            continue
+        rows, notes = [], []
+        for b in [x for x in o.get('discounts') or [] if isinstance(x, dict)]:
+            qty, v = _cb_int(b.get('quantity')), _cb_num(b.get('value')) or 0
+            if qty and qty > 0:
+                kind = {'PER': 'percent', 'FIX': 'off_total'}.get(b.get('type'))     # FIX = off the TOTAL
+                if kind is None and v:
+                    notes.append(f'{qty}x could not be read and is left out.')
+                    continue
+                rows.append(_cb_row(b.get('description') or b.get('label'), qty, kind or 'none', v, unit,
+                                    badge=bool(b.get('badge')), preselect=bool(b.get('is_default'))))
+        return _cb_offer(rows, notes, pid)
+    return {'state': 'app_present_no_deal', 'rows': [], 'notes': []}
+
+
+def _cb_offer(rows, notes, pid, first_note=''):
+    return {'state': 'found' if rows else 'app_unreadable' if notes else 'app_present_no_deal', 'rows': rows,
+            'notes': ([first_note] if first_note else []) + notes + ([] if pid else [_CB_CHECK]), 'skipped': len(notes)}
+
+
+def _cb_releasit(page, unit, pid):
+    m = re.search(r'_RSI_COD_FORM_QUANTIY_OFFERS\s*=\s*', page)
+    if not m:
+        return None
+    offers = _cb_json(_cb_balanced(page, page.find('[', m.end() - 1)))
+    if not isinstance(offers, list):
+        return {'state': 'app_unreadable', 'rows': [], 'notes': []}
+    pid = _cb_page_pid(page, pid)
+    live = [x for x in offers if isinstance(x, dict) and x.get('isActive') and x.get('type') == 'quantity-offer']
+    if not pid and len(live) > 1:
+        return {'state': 'app_unreadable', 'rows': [], 'notes': [_CB_WHICH]}
+    for o in live:
+        if pid and str(pid) not in [str(x) for x in o.get('pIds') or []]:
+            continue
+        rows, notes = [], []
+        for b in [x for x in o.get('offers') or [] if isinstance(x, dict)]:
+            ds = b.get('ds') if isinstance(b.get('ds'), dict) else {}
+            qty, v = _cb_int(b.get('qty')), (_cb_num(ds.get('v')) or 0) / 100
+            badge = b.get('bestDealBadge') if isinstance(b.get('bestDealBadge'), dict) else {}
+            if qty and qty > 0:
+                kind = {'percentage': 'percent', 'fixed': 'off_total', 'none': 'none'}.get(ds.get('t'))
+                if kind is None and v:
+                    notes.append(f'{qty}x could not be read and is left out.')
+                    continue
+                rows.append(_cb_row(b.get('title'), qty, kind or 'none', v, unit,
+                                    badge=bool(badge.get('show')), preselect=bool(b.get('pres'))))
+        return _cb_offer(rows, notes, pid, 'Their offer only shows after the order button.')
+    return {'state': 'app_present_no_deal', 'rows': [], 'notes': []}
+
+
+def _cb_tiers(rows, notes):
+    """The rows our own bundle can use, as [{qty, pct, badge?, preselect?}]."""
+    out = {}
+    for r in rows:
+        q, p = r['qty'], r['pct']
+        if q > LIGHT_BUNDLE_MAX_QTY:
+            notes.append(f'{q}x left out: {LIGHT_BUNDLE_MAX_QTY} pieces is the most here.')
+        elif p is None:
+            notes.append(f'{q}x left out: their price for one piece is not known.')
+        elif p < -0.5:
+            notes.append(f'{q}x left out: it costs more per piece than a single one.')
+        elif p > LIGHT_BUNDLE_MAX_PCT:
+            notes.append(f'{q}x left out: {p:.0f}% off cannot be right.')
+        elif q in out:
+            notes.append(f'They have two rows with {q}x. The first one is used.')
+        else:
+            p = round(max(0.0, p), 1)
+            out[q] = {'qty': q, 'pct': int(p) if p == int(p) else p,
+                      **({'badge': True} if r['badge'] else {}), **({'preselect': True} if r['preselect'] else {})}
+    if out and 1 not in out and any(t['pct'] > 0 for t in out.values()):
+        out[1] = {'qty': 1, 'pct': 0}
+        notes.append('They sell no single piece in this bundle. A 1x row at the normal price was added.')
+    return [out[q] for q in sorted(out)]
+
+
+def _cb_read(page, unit=None, pid=None):
+    """The competitor's bundle from (the parts of) their page."""
+    apps = [n for n, pat in _CB_APPS if re.search(pat, page or '', re.I)]
+    first = None
+    for app_name, fn in (('Kaching', _cb_kaching), ('Fast Bundle', _cb_fastbundle), ('Releasit', _cb_releasit)):
+        try:
+            got = fn(page or '', unit, pid)
+        except Exception as e:
+            print(f'[lighting] bundle reader {app_name}: {type(e).__name__}: {str(e)[:120]}')
+            got = {'state': 'app_unreadable', 'rows': [], 'notes': []}
+        if not got:
+            continue
+        notes = list(got['notes'])
+        tiers = _cb_tiers(got['rows'], notes)
+        if got['state'] == 'found' and len(tiers) >= 2 and any(t['pct'] > 0 for t in tiers):
+            return {'status': 'found', 'app': app_name, 'source': app_name, 'tiers': tiers, 'notes': notes, 'note': '',
+                    'rows': [{'label': r['label'], 'qty': r['qty'],
+                              'price': round(r['total'], 2) if r['total'] is not None else None} for r in got['rows']]}
+        if got['state'] == 'found':
+            # Only rows without a discount = no bundle. A row we had to leave out = not read.
+            offer = got.get('skipped') or any(r['pct'] is None or abs(r['pct']) > 0.5 for r in got['rows'])
+            got = {**got, 'state': 'app_unreadable' if offer else 'app_present_no_deal'}
+        first = first or {'status': got['state'], 'app': app_name, 'notes': notes}
+    if first is None and re.search(r'<script[^<>]{0,1500}\bkaching-bundles-deal-block-settings\b', page or ''):
+        first = {'status': 'app_unreadable', 'app': 'Kaching', 'notes': []}      # the deal is there, its end is not
+    # An app we know but whose offer is not in the page (it loads later).
+    later = [a for a in apps if a not in ('Kaching', 'Releasit')]
+    if later and (first is None or (first['status'] == 'app_present_no_deal' and first['app'] not in later)):
+        first = {'status': 'app_unreadable', 'app': later[0], 'notes': first['notes'] if first else []}
+    if first is None and apps:
+        first = {'status': 'app_present_no_deal', 'app': apps[0], 'notes': []}
+    if first is None:
+        return {'status': 'no_bundle', 'app': None, 'source': '', 'tiers': [], 'rows': [], 'notes': [],
+                'note': 'We saw no bundle app on this page. A bundle made by their theme is not seen here.'}
+    note = (f'They use {first["app"]}, but there is no bundle for this lamp.' if first['status'] == 'app_present_no_deal' else
+            f'They use {first["app"]}. Its offer cannot be read here, so look at their page and fill in the rows yourself.')
+    return {'status': first['status'], 'app': first['app'], 'source': first['app'], 'tiers': [], 'rows': [],
+            'notes': first['notes'], 'note': note}
+
+
+def _cb_blocked(why):
+    return {'status': 'blocked', 'app': None, 'source': '', 'tiers': [], 'rows': [], 'notes': [],
+            'note': f'We could not read their page ({why}), so we do not know if they have a bundle.'}
+
+
+def _cb_read_url(url, unit=None, pid=None):
+    """Read the page with our own server. A failure is 'could not read', never 'no bundle'."""
+    try:
+        r = _scrape_get(url, timeout=20)
+    except Exception as e:
+        return _cb_blocked('it did not answer' if 'imed out' in str(e) or 'imeout' in type(e).__name__
+                           else 'no connection')
+    if r.status_code != 200:
+        return _cb_blocked('the shop refuses our server' if r.status_code in (403, 429)
+                           else f'the shop answered {r.status_code}')
+    text = r.text or ''
+    if not text.strip():
+        return _cb_blocked('the page was empty')
+    got = _cb_read(text[:_CB_MAX_HTML], unit, pid)
+    if got['status'] in ('no_bundle', 'app_present_no_deal'):
+        # "No" counts only when this was the whole page of the lamp.
+        end = str(getattr(r, 'url', '') or url)
+        if len(text) > _CB_MAX_HTML:
+            return _cb_blocked('the page is too large')
+        if '/products/' in url and '/products/' not in end:
+            return _cb_blocked('the shop sent us to another page')
+        # The same test as looksLikeShopifyPage in the frontend.
+        if not re.search(r'Shopify\.shop\s*=|cdn\.shopify\.com|ShopifyAnalytics|shopify://apps/', text, re.I):
+            return _cb_blocked("the answer was not the shop's page")
+    return got
+
+
+@app.route('/api/lighting/bundle_read', methods=['POST'])
+@require_droplet_token
+def api_lighting_bundle_read():
+    """The competitor's bundle. Body: {url, scripts?: [html], unit?, product_id?,
+    browser_note?}. `scripts` = the parts of the page the operator's browser read (an
+    empty list = read, nothing relevant on it); without it our server tries itself.
+    Nothing is stored."""
+    data = request.get_json(silent=True) or {}
+    url = _extract_first_url(str(data.get('url') or '').strip())
+    unit = _cb_num(data.get('unit'))
+    pid = re.sub(r'\D', '', str(data.get('product_id') or '')) or None
+    scripts = data.get('scripts')
+    if isinstance(scripts, list):
+        page = '\n'.join(s for s in scripts if isinstance(s, str))[:_CB_MAX_HTML]
+        return jsonify(_cb_read(page, unit if unit and unit > 0 else None, pid))
+    if not url or not url.startswith(('http://', 'https://')):
+        return jsonify(_cb_blocked('there is no page address'))
+    return jsonify(_cb_read_url(url, unit if unit and unit > 0 else None, pid))
 
 
 @app.route('/api/lighting/bundle_collections')
 @require_droplet_token
 def api_lighting_bundle_collections():
-    """Collecties van een lighting-store, voor de bundel-keuzelijst bij import.
-    Read-only. ?store=nl"""
+    """Collections of a lighting store. Read-only. ?store=nl
+    Only for dashboard tabs opened before v1.332."""
     store = (request.args.get('store') or 'nl').strip()
     if store not in LIGHT_TOKENS:
         return jsonify({'error': f'{store} not configured', 'collections': []}), 400
     hdrs = shopify_headers(store)
     if not hdrs.get('X-Shopify-Access-Token'):
         return jsonify({'error': 'no usable token', 'collections': []}), 400
-    q = ('{ collections(first:100){ edges{ node{ title handle '
-         'productsCount{count} } } } }')
-    try:
-        r = _shopify_call('post', shopify_url(store, 'graphql.json'), hdrs,
-                          json={'query': q}, timeout=30)
-        body = r.json() or {}
-    except Exception as e:
-        return jsonify({'error': str(e)[:120], 'collections': []}), 502
-    if body.get('errors'):
-        return jsonify({'error': str(body['errors'])[:150], 'collections': []}), 502
+    data, err = _light_gql(store, hdrs, '{ collections(first:100){ edges{ node{ title handle productsCount{count} } } } }', {},
+                           timeout=30)
+    if err:
+        return jsonify({'error': err, 'collections': []}), 502
     cols = [{'title': e['node']['title'], 'handle': e['node']['handle'],
              'products': (e['node'].get('productsCount') or {}).get('count', 0)}
-            for e in (((body.get('data') or {}).get('collections') or {}).get('edges') or [])]
+            for e in ((data.get('collections') or {}).get('edges') or [])]
     cols.sort(key=lambda c: c['title'].lower())
     return jsonify({'store': store, 'collections': cols})
 
@@ -29290,61 +31171,17 @@ def api_lighting_bundle_collections():
 @app.route('/api/lighting/bundle_suggest')
 @require_droplet_token
 def api_lighting_bundle_suggest():
-    """Lees de bundel van een CONCURRENT en stel de best passende eigen
-    bundel-collectie voor. ?url=<productpagina>&store=nl
-
-    Geeft altijd eerlijk terug wat er gezien is:
-      detected: []        -> geen leesbare bundel (andere app of geen bundel)
-      detected_app: 'X'   -> er draait wel iets, maar niet leesbaar
-      suggestion: null    -> geen voorstel; medewerker kiest zelf
-    """
+    """Only for dashboard tabs opened before v1.332: the old answer, read the new way.
+    Never suggests one of our collections any more (a "4" in both names was enough)."""
     url = _extract_first_url((request.args.get('url') or '').strip())
-    store = (request.args.get('store') or 'nl').strip()
     if not url or not url.startswith(('http://', 'https://')):
         return jsonify({'error': 'a full product URL is required'}), 400
-    try:
-        r = _scrape_get(url, timeout=20)
-        html = r.text if r.status_code == 200 else ''
-    except Exception as e:
-        return jsonify({'error': f'could not read that page ({str(e)[:60]})'}), 502
-
-    tiers, app_name = _bundle_tiers_from_html(html)
-    hint = app_name or _bundle_app_hint(html)
-    # staffels van 1x zonder korting zijn de 'losse' regel, geen aanbod
-    real = [t for t in tiers if t['qty'] > 1 or t['discount'] > 0]
-
-    cols, suggestion = [], None
-    if store in LIGHT_TOKENS:
-        try:
-            hdrs = shopify_headers(store)
-            q = '{ collections(first:100){ edges{ node{ title handle } } } }'
-            rr = _shopify_call('post', shopify_url(store, 'graphql.json'), hdrs,
-                               json={'query': q}, timeout=30)
-            cols = [{'title': e['node']['title'], 'handle': e['node']['handle']}
-                    for e in ((((rr.json() or {}).get('data') or {}).get('collections') or {}).get('edges') or [])]
-        except Exception as e:
-            print(f'[lighting] bundle_suggest collections failed: {e}')
-
-    if real and cols:
-        ranked = []
-        for c in cols:
-            sc, why = _bundle_match_score(c['title'] + ' ' + c['handle'], real)
-            if sc > 0:
-                ranked.append({'handle': c['handle'], 'title': c['title'],
-                               'score': sc, 'why': sorted(set(why))})
-        ranked.sort(key=lambda x: -x['score'])
-        if ranked:
-            suggestion = ranked[0]
-
-    return jsonify({
-        'url': url,
-        'detected': real,
-        'detected_app': hint,
-        'readable': bool(real),
-        'suggestion': suggestion,
-        'summary': (' · '.join(f"{t['qty']}x −{t['discount']}%" if t['type'] == 'percentage'
-                               else f"{t['qty']}x" for t in real) if real else ''),
-    })
+    got = _cb_read_url(url)
+    if got['status'] == 'blocked':
+        return jsonify({'error': got['note']}), 502
+    real = [{'qty': t['qty'], 'discount': t['pct'], 'type': 'percentage'} for t in got['tiers'] if t['pct'] > 0]
+    return jsonify({'url': url, 'detected': real, 'detected_app': got['app'], 'readable': bool(real), 'suggestion': None,
+                    'summary': ' · '.join(f"{t['qty']}x −{t['discount']}%" for t in real)})
 
 
 # ══════════════════════════════════════════════════════════════════════════════

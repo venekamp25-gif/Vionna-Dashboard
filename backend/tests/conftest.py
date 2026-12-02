@@ -24,6 +24,17 @@ def _isolate_dfs_cache(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_lighting_history(tmp_path, monkeypatch):
+    """The log of published lamps, and the note that one is being made (v1.332), live
+    next to server.py: a test run must not write there."""
+    import server
+
+    log = str(tmp_path / 'lighting_history.jsonl')
+    monkeypatch.setattr(server, 'LIGHTING_HISTORY_PATH', log)
+    monkeypatch.setitem(server._HISTORY_PATH_BY_PORTAL, server.PORTAL_HOME_DECOR, log)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_bs_product_cache(tmp_path, monkeypatch):
     """Same treatment for the per-product bestseller cache (plan #3, bug #35).
 

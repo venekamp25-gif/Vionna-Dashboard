@@ -17,6 +17,12 @@ import pytest
 import server
 
 
+@pytest.fixture(autouse=True)
+def _no_other_lamps(monkeypatch):
+    """Publishing compares the name with every lamp in the store (v1.332)."""
+    monkeypatch.setattr(server, '_light_products_all', lambda store, fields='': [])
+
+
 # ── option words ────────────────────────────────────────────────────────────
 def test_colour_option_gets_each_markets_own_words():
     r = server._light_option_i18n('Color', ['Black', 'White'], use_llm=False)

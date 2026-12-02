@@ -369,6 +369,63 @@ so every product text for every store failed for two days, and nobody was told
 
 ---
 
+## 💡 Home Decor portal: names, types, bundles, publishing (since v1.332.0)
+
+The lamp portal (`/home-decor`, stores nl / de / com of The Light Supplier).
+Routes: `/api/lighting/*`, all code in server.py. Rules that must stay true:
+
+- **A question to the operator is never an error code.** Unproven specs, a
+  quantity used as a variant, a name in use, a bundle that cannot be: all are
+  answered with **200** plus what to decide, and nothing is written. A 409 was
+  thrown away by the portal's fetch helper, so venek could not publish at all
+  (fixed in v1.330). `needs_claim_ack`, `needs_option_ack`, `name_taken`,
+  `bundle_problem`.
+- **A failure is never a "no".** Could not read = `blocked` / `unknown`, never
+  "no bundle", "free" or "not found".
+- `POST /publish_check` takes the same body as `/publish` and writes nothing. It
+  has its own address on purpose: an old server answers 404 instead of
+  publishing.
+- **A second press never makes a second lamp.** The same lamp is recognised by
+  its competitor page (log + memory), looked up again just before creating. A
+  name that another lamp has stops every store before the first write. The
+  look-up compares web addresses AND titles, with a fresh list of the store.
+- **A lamp that stopped halfway is finished, not made again.** Just before the
+  create a line goes to `lighting_history.jsonl.started` (a hash, never the page
+  address). So a press whose answer never came is recognised after a restart.
+  No log row for it yet = the second press finishes the lamp (`finished`). Is
+  there a row: only channels, layout, bundle and "put it live" are done again.
+- The portal publishes one request per store. A restart (self-update) waits
+  while a lamp is being published (`_LIGHT_BUSY`).
+- **Product type** = a word per store from `_LIGHT_TYPE_WORDS` (family x power
+  that the page itself proves). The word the operator types wins: it also
+  decides the category, the menu collection and the prefix. Kind of lamp = the
+  store's own word, power = the same in every store.
+- **Power has two word lists.** `_LIGHT_RECHARGE_RE` confirms what Claude read;
+  `_LIGHT_SURE_RES` is sure on its own. Loose words ("free of charge", "USB ports
+  for your phone", "remote, batteries not included") once made a wired lamp
+  "Oplaadbare ...", and then the text may say so too. `cordless` = no cable, but
+  not clear whether it is batteries or rechargeable. Unproven = not in the word.
+- `night` (nachtlampje) is a family of its own; with a plug it is a Stekkerlamp.
+- **Name** = prefix by lamp kind (`_light_prefix_for`; the German menu says
+  LUMIFY where the others say LUNIFY) + one word from Claude. "Free" = all three
+  stores were read and none has it.
+- **The other shop's names** (`source_names`) are forbidden in the prompt and
+  reported when they still stand in a text.
+- **Bundle**: `/bundle_read` turns Kaching, Fast Bundle and Releasit deals into
+  pieces + percent, worked out from the live price of one piece. The chosen
+  bundle is saved as metafield `tls_portal.kaching_recipe` (json). Kaching has no
+  API: the Claude skill `kaching-bundels-portaal` reads it and makes a DRAFT in
+  Kaching; the owner publishes. Never a web address or a purchase price in it.
+- NL and DE get the bundle layout only with a bundle, .com always has its own
+  (`_LIGHT_LAYOUTS`). That layout shows NO price until the deal is on in Kaching.
+  So a lamp with a bundle that goes live at once keeps the normal page there, and
+  a draft with the bundle layout is never put live by a second press.
+- **A bundle page that cannot be read is never "no bundle".** `no_bundle` only
+  when it was the whole product page of a Shopify shop; a cut-off deal, an app
+  that loads later or a deal of another product = `app_unreadable`.
+
+---
+
 ## 📰 Blog engine — reliability rules (v1.325.0)
 
 The scheduler posts Tue/Fri per store (`_blog_scheduler_loop`). Two silent
