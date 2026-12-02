@@ -27,6 +27,7 @@
     "lib/afterQuotation.ts",
     "lib/competitorSizes.ts",
     "lib/typeCheck.ts",
+    "lib/lightClaims.ts",
     "tests/**/*.ts"
   ]
 }

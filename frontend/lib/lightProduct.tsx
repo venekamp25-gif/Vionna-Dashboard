@@ -12,6 +12,10 @@ export interface LightContent {
   metaDescription: string;
   mTitleSpecs: string;
   unverifiedClaims: string[];
+  /** Claims the competitor's page says the OPPOSITE of. */
+  conflictingClaims?: string[];
+  /** The words each flagged claim stands in. */
+  claimWhere?: Record<string, string>;
   sourceSpecs: string[];
   /** The copy came back in the wrong language (a Dutch text in the German card)
    *  even after one retry — warn-only, rewrite. */
@@ -102,6 +106,9 @@ export interface LightDraft {
   activate: boolean;
   /** Product understanding from the import step; null until read. */
   brief?: LightBrief | null;
+  /** Spec claims the operator ticked as checked for THIS lamp (lib/lightClaims
+   *  keys): the box goes away and publish does not ask again. */
+  checkedClaims: string[];
 }
 
 export const EMPTY_DRAFT: LightDraft = {
@@ -125,6 +132,7 @@ export const EMPTY_DRAFT: LightDraft = {
   bundleCollection: "",
   activate: false,
   brief: null,
+  checkedClaims: [],
 };
 
 /** Own storage key — the fashion draft is keyed per user only (server-side
