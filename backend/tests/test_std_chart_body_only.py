@@ -102,7 +102,9 @@ def test_long_words_in_each_language_are_recognised():
     'Hauteur de taille', 'Talje til kant', 'Talje til gulv', 'Hofte til søm', 'Taljehøjde', 'Int. benlængde', 'Brystlængde',
     'Talje (strakt)', 'Vyötärö-helma', 'Vyötäröstä helmaan', 'Vyötärön korkeus', 'Koko pituus', 'Rinta-helma',
     'Waist to hem', 'Waist to floor', 'Hip length', 'US length', 'Size length', 'Waist rise',
-    'Underbust', 'Rinnan alta', '½ bryst', 'Halv talje', 'Demi-tour de taille', '1/2 tour de taille'])
+    'Skulder til talje', 'Talje til knæ', 'Tour de taille au genou', 'Vyötärö polveen', 'Hip to ankle', 'Taille haute', '',
+    'Underbust', 'Upper bust', 'Dessous de poitrine', 'Sous-poitrine', 'Rinnan alta', 'Rinnanalusympärys',
+    '½ bryst', 'Halv talje', 'Demi-tour de taille', '1/2 tour de taille', 'Hoftebredde', 'Bust (stretch)'])
 def test_a_length_or_half_a_measure_next_to_a_body_word_is_the_garment(header):
     assert server._sc_col_kind(header, ['145', '147']) == 'garment'
     # and it never ends up in a standard chart
@@ -112,7 +114,8 @@ def test_a_length_or_half_a_measure_next_to_a_body_word_is_the_garment(header):
 
 @pytest.mark.parametrize('header', [
     'Størrelse', 'Størrelse (EU)', 'EU-Størrelse', 'US-str.', 'International størrelse', 'Taille FR', 'Tailles', 'Taille internationale',
-    'Koko', 'UK-koko', 'Koot', 'Kansainvälinen koko', 'Größe', 'EU size', 'US Size.', 'AUS'])
+    'Koko', 'UK-koko', 'Koot', 'Kansainvälinen koko', 'Größe', 'EU size', 'US Size.', 'AUS', 'EU/ES', 'US/CA', 'Size guide',
+    'Taille française', 'Størrelse (dame)', 'EU-koko (naiset)'])
 def test_a_size_column_holds_size_words_only(header):
     assert server._sc_col_kind(header, ['36', '38']) == 'size'
 
@@ -138,6 +141,9 @@ def test_a_measure_taken_flat_on_the_garment_is_not_a_body_measure():
     ('the same size four times', ['Størrelse', 'Talje', 'Hofte'], [['S', '68', '92'], ['S', '72', '96'], ['S', '76', '100'], ['S', '80', '104']]),
     ('a typing error in one row', ['Størrelse', 'Talje', 'Hofte'], sizes(68, 92)[:3] + [['XL', '80', '9,5']]),
     ('one row that cannot be', ['Størrelse', 'Talje', 'Hofte'], sizes(68, 92)[:3] + [['XL', '80', '140']]),
+    ('one row with the hips under the waist', ['Størrelse', 'Talje', 'Hofte'], sizes(68, 92)[:3] + [['XL', '80', '70']]),
+    ('trousers: 32 over the waist', ['Størrelse', 'Talje', 'Hofte'], sizes(70, 102)),
+    ('no size column', ['Bryst', 'Talje', 'Hofte'], [r[1:] for r in sizes(86, 69, 95)]),
     ('the waist twice', ['Størrelse', 'Talje', 'Talje', 'Hofte'], sizes(68, 70, 92)),
     ('no waist', ['Størrelse', 'Bryst', 'Hofte'], sizes(86, 95)),
     ('three sizes', ['Størrelse', 'Bryst', 'Talje', 'Hofte'], sizes(86, 69, 95, n=3)),
@@ -147,6 +153,13 @@ def test_one_garment_is_not_a_body(what, headers, rows):
 
 
 def test_real_body_charts_of_the_stores_are_accepted():
+    # the real XXS-3XL chart (tops and knitwear): its gaps differ from row to row
+    eu = ['EU-størrelse', 'Størrelse', 'UK-størrelse', 'Bryst', 'Talje', 'Hofte']
+    real = [['32', 'XXS', '4', '75–80', '56–61', '81–86'], ['34', 'XS', '6', '81–87', '62–67', '87–92'],
+            ['36', 'S', '8', '88–93', '68–73', '93–99'], ['38', 'M', '10', '94–101', '74–83', '100–109'],
+            ['40', 'L', '12', '102–109', '84–94', '110–119'], ['42', 'XL', '14', '110–119', '95–105', '120–129'],
+            ['44', 'XXL', '16', '120–129', '106–117', '130–139'], ['46', '3XL', '18', '130–139', '118–129', '140–149']]
+    assert server._std_chart_body_only(html(eu, real)) == html(eu, real)
     for rows in (sizes(85, 65, 88), sizes(91, 76, 102), sizes(84, 69, 97), sizes(89, 72, 98)):
         assert server._std_chart_body_only(html(['Størrelse', 'Bryst', 'Talje', 'Hofte'], rows))
     assert server._std_chart_body_only(html(['Størrelse', 'Talje', 'Hofte'], sizes(71.5, 95)))      # a skirt
@@ -231,6 +244,17 @@ def test_the_same_numbers_are_one_pile_with_the_headers_most_colours_have():
     items = [('top', 'A', local)] * 2 + [('top', 'B', english)] + [('top', 'C', other)] * 4
     assert server._std_pick(items) == ({'top': local}, local, {'top': 2})
     assert server._std_pick(items[::-1]) == ({'top': local}, local, {'top': 2})      # the order does not matter
+    items = [('top', 'A', local)] + [('top', 'B', english)] * 2
+    assert server._std_pick(items) == ({'top': english}, english, {'top': 2})        # nor does the alphabet
+
+
+def test_what_is_the_same_chart():
+    eu, rows = ['Størrelse', 'Talje', 'Hofte'], [['S', '67.5', '91-95'], ['M', '71.5', '95-99']]
+    same = server._std_pile(html(eu, rows))
+    assert server._std_pile(html(eu, [['S', '67,5', '91–95'], ['m', '71,5', '95 — 99']])) == same
+    assert server._std_pile(html(eu, [['S', '67.5', '91-95'], ['M', '71.5', '95-98']])) != same
+    # bust and hips with the same numbers are two charts
+    assert server._std_pile(html(['Størrelse', 'Talje', 'Bryst'], rows)) != same
 
 
 def test_clothing_is_no_shoe_standard_and_accessories_set_none():
@@ -238,6 +262,13 @@ def test_clothing_is_no_shoe_standard_and_accessories_set_none():
     belt = html(['Størrelse', 'Talje', 'Hofte'], sizes(68, 92))
     items = [('shoes', 'Dress with the wrong tag', dress)] * 5 + [('shoes', 'Boot', shoe), ('accessory', 'Belt', belt), ('bag', 'Bag', belt)]
     assert server._std_pick(items) == ({'shoes': shoe}, None, {'shoes': 1})
+    # a bag without a waist or hips column is no standard either
+    bag = html(['Størrelse', 'Højde', 'Bredde'], [['One Size', '25', '30']])
+    assert server._std_pick([('bag', 'A', bag), ('accessory', 'B', bag), ('jewelry', 'C', bag)]) == ({}, None, {})
+    for label in ('Skulder', 'Ærmelængde', "Gorge à l'ourlet"):                                   # a top tagged as shoes
+        assert server._std_shoe_chart(html(['Størrelse', label], [['S', '37']])) is None
+    boot = html(['EU', 'Fodlængde (cm)', 'Ankelomkreds (cm)', 'Skafthøjde (cm)'], [['36', '22.7', '24', '30']])
+    assert server._std_shoe_chart(boot) == boot
     assert server._std_shoe_chart(html(['EU', '36', '37'], [['Bryst', '86', '90']])) is None     # sizes along the top
     for nothing in (None, '', '<p>no table</p>'):
         assert server._std_shoe_chart(nothing) is None
@@ -305,8 +336,14 @@ def test_too_long_flags_the_wrong_length_and_nothing_else():
     # sizes along the top (the numbers are girths) and a width are no length
     across = {'headers': ['Mål', 'S', 'M', '36/38', '4XL'], 'rows': [['Bryst', '86', '90', '140', '150']]}
     assert server._sc_too_long(across, ['cat:top']) is None
-    wide = {'headers': ['Taille', 'Largeur poitrine'], 'rows': [['XL', '140']]}
-    assert server._sc_too_long(wide, ['cat:top']) is None
+    across = {'headers': ['Mål', 'S (36-38)', 'XL–XXL', '3XL (52-54)'], 'rows': [['Bryst', '88', '136', '140']]}
+    assert server._sc_too_long(across, ['cat:top']) is None
+    for label in ('Largeur poitrine', 'Hem width', 'Helman leveys', "Largeur de l'ourlet", 'Talje (strakt)', 'Bust (stretch)',
+                  'Rinta (venytettynä)', 'Dessous de poitrine'):
+        wide = {'headers': ['Taille', label], 'rows': [['4XL', '140']]}
+        assert server._sc_too_long(wide, ['cat:top']) is None, label
+    for label in ('Længde (strakt)', 'Longueur à plat'):                                          # but a length is a length
+        assert server._sc_too_long({'headers': ['Taille', label], 'rows': [['S', '140']]}, ['cat:top']) == (label, 140.0)
     # the source's own midi dress (Karin: 122.5-130.5 cm) and body girths of 130+ are fine
     karin = {'headers': ['Størrelse', 'US', 'Bryst', 'Talje', 'Længde'], 'rows': [['XL', '12', '106', '88', '130.5']]}
     assert server._sc_too_long(karin, ['cat:dress', 'len:midi']) is None

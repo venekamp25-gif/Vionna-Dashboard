@@ -14015,21 +14015,24 @@ def _chart_table_html(headers, rows):
 # the first word alone is not enough: 'De la gorge a l'ourlet' starts with 'De'.
 _SC_STD_SIZE = frozenset(
     'size sizes taille tailles maat maten koko koot storrelse storrelser str grosse grossen groesse groessen '
-    'us usa uk gb eu eur aus au it fr de dk nl jp cn int intl international internationale internationaal '
-    'kansainvalinen label etiket'.split())
+    'us usa uk gb eu eur aus au it fr de dk nl jp cn ca es pt int intl international internationale internationaal '
+    'kansainvalinen francaise francaises dame damer femme naiset guide label etiket'.split())
 _SC_STD_BUST = re.compile(r'bryst|bust|chest|poitrine|rinta|rinnan|brust|oberweite|borst')
 _SC_STD_WAIST = re.compile(r'talje|livomkreds|livvidde|\bliv\b|waist|tour de taille|vyotaro|taillenumfang|bundweite')
 _SC_STD_HIPS = re.compile(r'hofte|\bhips?\b|hanche|bassin|lantio|huft|heup')
-# measured on the garment lying flat, or only part of it: never a body measure
-_SC_STD_FLAT = re.compile(r'largeur|leveys|width|breite|bredde|breedte|a plat|\bflad|\bunder|\bsous|alarinta|'
-                          r'rinnan alta|\bhalv|\bdemi|1[/\u2044]2')
+# a width, measured flat, only part of a girth, or pulled out: never a body measure
+_SC_STD_WIDE = re.compile(r'largeur|leveys|width|breite|bredde|breedte')
+_SC_STD_FLAT = re.compile(r'a plat|\bflad|\bunder|sous|alarinta|rinnanal|rinnan al|\bhalv|\bdemi|1[/\u2044]2|'
+                          r'(?:upper|high|above|over)[ -]?bust')
+_SC_STD_STRETCH = re.compile(r'strakt|straekt|stretch|etire|extensible|venyt')
 # a length, hem, sleeve or shoulder: the garment, also when a body word stands next
 # to it ('Talje til kant' = waist to hem, 'Hofte til gulv' = hips to floor)
 _SC_STD_HEM = re.compile(r"\bkant\b|\bsom\b|\bgulv|ourlet|\bau sol\b|helma|lattia|\bhem\b|\bfloor|saum|\bzoom")
 _SC_STD_ARM = re.compile(r'skulder|epaule|olka|hartia|shoulder|schulter|schouder|aerme|manche|hiha|sleeve|armel|mouw')
 _SC_STD_LONG = re.compile(r'l(?:ae|a|e)ngd|l(?:ae|a)nge\b|lengte|longueur|pituus|length|inseam|outseam|entrejambe|'
                           r'hojde|hauteur|korkeus|height|\bhohe|hoogte|\brise\b|jambe|lahke|\blegs?\b|\bben\b|'
-                          r'strakt|straekt|stretch|etire|extensible|venyt')
+                          r'knae|genou|polv|\bknee|\bknie|ankel|cheville|nilk|ankle')
+_SC_STD_GARMENT = (_SC_STD_WIDE, _SC_STD_FLAT, _SC_STD_STRETCH, _SC_STD_HEM, _SC_STD_ARM, _SC_STD_LONG)
 
 
 def _sc_numbers(values):
@@ -14045,7 +14048,7 @@ def _sc_col_kind(header, values, first=False):
     (length, sleeve, shoulder, inseam… and everything we do not know)."""
     core, unit = _split_label_unit(_strip_lead_num(header))
     d = _deaccent(core).strip()
-    if any(rx.search(d) for rx in (_SC_STD_FLAT, _SC_STD_HEM, _SC_STD_ARM, _SC_STD_LONG)):
+    if any(rx.search(d) for rx in _SC_STD_GARMENT):
         return 'garment'
     if d == 'taille':
         # French 'Taille' is the size, but with a unit, or with girths under it
@@ -14130,8 +14133,9 @@ def _std_chart_body_only(html):
 
 # The height or weight of the PERSON next to the sizes is not a garment measure
 _SC_STD_PERSON = re.compile(r'hojde|height|hauteur du corps|stature|korpergrosse|vaegt|weight|poids|paino|gewicht')
-# sizes along the top ('XS', '4XL', '36', 'S/M'): the numbers under them are no length
-_SC_SIZE_LABEL = re.compile(r'(?:\d{0,2}x{0,4}[sl]|m|\d{1,3}|one ?size)(?:\s*[-/]\s*(?:\d{0,2}x{0,4}[sl]|m|\d{1,3}))?')
+# sizes along the top ('XS', '4XL', '36', 'S/M', 'S (36-38)'): the numbers under them are no length
+_SC_SIZE_LABEL = re.compile(r'(?:\d{0,2}x{0,4}[sl]|m|\d{1,3}|one ?size)'
+                            r'(?:\s*[-/\u2013\u2014]\s*(?:\d{0,2}x{0,4}[sl]|m|\d{1,3}))?(?:\s*\([^)]*\))?')
 # No sweater, top, skirt or pair of trousers is this long; a midi dress never reaches 150.
 _SC_TOO_LONG_CM = {'outerwear': 140, 'knitwear': 130, 'top': 130, 'skirt': 130, 'swim': 130, 'pants': 130,
                    'dress:mini': 130, 'dress:midi': 150}
@@ -14158,8 +14162,10 @@ def _sc_too_long(chart, tags):
         d = _deaccent(h).strip()
         if i == 0 or _sc_col_kind(h, vals) != 'garment' or _SC_STD_PERSON.search(d) or _SC_SIZE_LABEL.fullmatch(d):
             continue
-        if _SC_STD_FLAT.search(d) and not (_SC_STD_HEM.search(d) or _SC_STD_LONG.search(d)):
-            continue                                     # a width, not a length
+        if _SC_STD_WIDE.search(d):
+            continue                                     # a width, also of the hem: not a length
+        if (_SC_STD_FLAT.search(d) or _SC_STD_STRETCH.search(d)) and not (_SC_STD_HEM.search(d) or _SC_STD_LONG.search(d)):
+            continue                                     # part of a girth, or a girth pulled out
         nums = _sc_numbers(vals)
         if nums and max(nums) >= limit:
             return h, max(nums)
