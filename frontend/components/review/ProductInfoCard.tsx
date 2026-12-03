@@ -279,14 +279,19 @@ export function ProductInfoCard() {
     try {
       const stores = data.selectedStores;
       const labelsByStore: Partial<Record<StoreKey, Record<string, string>>> = {};
+      const notes: Partial<Record<StoreKey, string | null>> = {};
       for (const store of stores) {
         let translated: string[] | null = null;
+        let colorsNote: string | null = null;
         try {
           const tr = await api.translateColors({ store, colors: data.canonicalColors });
           if (Array.isArray(tr.colors) && tr.colors.length === data.canonicalColors.length) {
             translated = tr.colors;
           }
-        } catch { /* fall back to the static table below */ }
+        } catch (e) {
+          colorsNote = e instanceof Error ? e.message : String(e); // the static table below, and say so
+        }
+        notes[store] = colorsNote;
         const labels: Record<string, string> = {};
         data.canonicalColors.forEach((c, i) => {
           labels[c] = translated?.[i]?.trim() || translateColor(c, store);
@@ -302,6 +307,7 @@ export function ProductInfoCard() {
             ...newContent[store],
             colorLabels: labels,
             cutline: prev.canonicalColors.map((c) => labels[c] ?? c).join(", "),
+            colorsNote: notes[store] ?? null,
           };
         }
         const active = prev.activeViewStore;
@@ -387,6 +393,14 @@ export function ProductInfoCard() {
             <span className="text-[12px] text-text-faint">No colors detected</span>
           )}
         </div>
+        {data.selectedStores
+          .filter((s) => data.contentByStore[s]?.colorsNote)
+          .map((s) => (
+            <div key={s} className="text-[11.5px] text-warning mt-1.5">
+              {STORE_CONFIG[s].label}: these colours come from the standard word list. {data.contentByStore[s]?.colorsNote}{" "}
+              Check them, or press &quot;Vertaal per store&quot; again.
+            </div>
+          ))}
         <div className="flex gap-2 mt-2">
           <Input
             type="text"

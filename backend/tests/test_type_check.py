@@ -243,7 +243,7 @@ def test_seed_prompt_carries_the_type_rule(monkeypatch):
         content = [type('T', (), {'text': '{"fr": ["pantalon"]}'})()]
 
     class _Client:
-        def __init__(self, api_key=None):
+        def __init__(self, api_key=None, **kw):
             self.messages = self
 
         def create(self, **kw):
@@ -268,7 +268,7 @@ class _Writer:
         writer = self
 
         class _Client:
-            def __init__(self, api_key=None):
+            def __init__(self, api_key=None, **kw):
                 self.messages = self
 
             def create(self, **kw):

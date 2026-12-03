@@ -135,6 +135,9 @@ export interface StoreContent {
   /** The SEO line of this store's copy names another type than the product's
    *  (after one retry) — the category it names (v1.324). */
   typeMismatch?: string | null;
+  /** Why Claude could not translate this store's colours: they come from the
+   *  standard word list then. null = translated. */
+  colorsNote?: string | null;
 }
 
 const DEFAULT_PRICE_BY_STORE: Record<StoreKey, string> = {

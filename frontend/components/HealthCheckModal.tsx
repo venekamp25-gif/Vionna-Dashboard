@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { api } from "@/lib/api";
+import { claudeVerdict } from "@/lib/claudeStatus";
 import { Button } from "@/components/ui/Button";
 
 interface Check {
@@ -35,7 +36,7 @@ export function HealthCheckModal({ open, onClose }: Props) {
       { name: "Store DK", description: "Shopify token + scopes", status: "checking" },
       { name: "Store FR", description: "Shopify token + scopes", status: "checking" },
       { name: "Store FI", description: "Shopify token + scopes", status: "checking" },
-      { name: "Claude (Anthropic)", description: "Content generation API key", status: "checking" },
+      { name: "Claude (Anthropic)", description: "Answers a real question (asked once a day)", status: "checking" },
     ];
     setChecks(initial);
 
@@ -48,7 +49,8 @@ export function HealthCheckModal({ open, onClose }: Props) {
       setChecks((cur) => updateCheck(cur, "Store DK", s.dk ? "ok" : "fail", s.dk ? "Token loaded" : "No token — re-auth needed"));
       setChecks((cur) => updateCheck(cur, "Store FR", s.fr ? "ok" : "fail", s.fr ? "Token loaded" : "No token — re-auth needed"));
       setChecks((cur) => updateCheck(cur, "Store FI", s.fi ? "ok" : "fail", s.fi ? "Token loaded" : "No token — re-auth needed"));
-      setChecks((cur) => updateCheck(cur, "Claude (Anthropic)", s.anthropic ? "ok" : "fail", s.anthropic ? "API key configured" : "ANTHROPIC_API_KEY missing"));
+      const claude = claudeVerdict(s.anthropic, s.claude);
+      setChecks((cur) => updateCheck(cur, "Claude (Anthropic)", claude.level, claude.text));
     } catch (e) {
       setChecks((cur) => updateCheck(cur, "Backend", "fail", e instanceof Error ? e.message : String(e)));
       // If backend is down everything else is unknown

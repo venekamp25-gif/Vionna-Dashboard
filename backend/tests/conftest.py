@@ -121,3 +121,5 @@ def _isolate_llm_state(tmp_path, monkeypatch):
 
     monkeypatch.setattr(server, 'LLM_WATCH_STATE', str(tmp_path / 'llm_watch.json'))
     monkeypatch.setattr(server, '_LLM_GONE', {})
+    monkeypatch.setattr(server, '_LLM_STATE', {'ok': None, 'detail': 'not checked yet', 'checked': None, 'at': 0,
+                                               'missing': [], 'soon': [], 'models': {}})

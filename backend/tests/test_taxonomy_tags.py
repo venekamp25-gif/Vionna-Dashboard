@@ -61,7 +61,7 @@ def _fake_anthropic(monkeypatch, reply):
             return types.SimpleNamespace(content=[types.SimpleNamespace(text=ans)])
 
     class _Anthropic:
-        def __init__(self, api_key=None):
+        def __init__(self, api_key=None, **kw):
             self.messages = _Messages()
 
     mod = types.ModuleType('anthropic')
@@ -185,8 +185,8 @@ def test_llm_call_sends_image_block_before_text_and_parses_json(monkeypatch):
     assert res['length'] == 'midi' and res['pattern'] == 'floral'
     assert res['occasions'] == ['party', 'wedding']    # both kept, in allow-list order
     kw = calls[0]
-    assert kw['model'] == 'claude-haiku-4-5-20251001'
-    assert kw['max_tokens'] <= 200
+    assert kw['model'] == 'claude-haiku-5-5'
+    assert kw['max_tokens'] <= 400
     content = kw['messages'][0]['content']
     assert content[0] == {'type': 'image', 'source': {'type': 'url', 'url': 'https://cdn.shopify.com/zoe.jpg'}}
     assert content[1]['type'] == 'text'

@@ -659,18 +659,33 @@ def _parse_label_string(s: str) -> dict:
 
 # ── LLM (idea 3: few-shot + model-selectable) ──
 # server.py puts its own door here (_claude_client): when a Claude model is
-# switched off, a stand-in answers. On its own this module talks directly.
+# switched off, a stand-in answers. On its own this module talks directly, with
+# the same time limit and one retry. TEXT_READER is server.py's _llm_text.
 CLIENT_FACTORY = None
+TEXT_READER = None
 
 
 def _client(api_key):
     if CLIENT_FACTORY is not None:
         return CLIENT_FACTORY(api_key)
     import anthropic
-    return anthropic.Anthropic(api_key=api_key)
+    return anthropic.Anthropic(api_key=api_key, timeout=45, max_retries=1)
 
 
-def _classify_via_llm(text: str, domain: str, model: str = "claude-haiku-4-5") -> dict:
+def _text(msg):
+    """The text blocks of an answer. A refusal, a cut-off or an empty answer raises:
+    it says nothing about the shop."""
+    if TEXT_READER is not None:
+        return TEXT_READER(msg)
+    stop = getattr(msg, "stop_reason", None)
+    text = "".join(str(getattr(b, "text", "") or "") for b in (getattr(msg, "content", None) or [])
+                   if getattr(b, "type", "text") == "text")
+    if stop in ("refusal", "max_tokens", "model_context_window_exceeded") or not text.strip():
+        raise RuntimeError(f"no usable answer from Claude ({stop or 'empty'})")
+    return text
+
+
+def _classify_via_llm(text: str, domain: str, model: str = "claude-haiku-5-5") -> dict:
     """Ask Claude to extract total delivery days from messy policy text. -> dict or None."""
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if not api_key:
@@ -710,10 +725,10 @@ def _classify_via_llm(text: str, domain: str, model: str = "claude-haiku-4-5") -
     try:
         client = _client(api_key)
         msg = client.messages.create(
-            model=model, max_tokens=60,
+            model=model, max_tokens=200,
             messages=[{"role": "user", "content": prompt}],
         )
-        return _parse_label_string((msg.content[0].text or "").strip())
+        return _parse_label_string(_text(msg).strip())
     except Exception as e:
         print(f"  ! LLM error ({model}) for {domain}: {e}")
         return None
@@ -770,13 +785,13 @@ def _classify_via_vision(domain: str) -> str:
     try:
         client = _client(api_key)
         msg = client.messages.create(
-            model="claude-haiku-4-5", max_tokens=60,
+            model="claude-haiku-5-5", max_tokens=200,
             messages=[{"role": "user", "content": [
                 {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": img_b64}},
                 {"type": "text", "text": prompt},
             ]}],
         )
-        reply = (msg.content[0].text or "").strip().splitlines()[0] if msg.content else ""
+        reply = _text(msg).strip().splitlines()[0]
         parsed = _parse_label_string(reply)
         return reply if parsed else ""
     except Exception as e:
@@ -805,9 +820,9 @@ def _classify_via_ad_copy(ad_copy: str, store_name: str, product_title: str) -> 
     )
     try:
         client = _client(api_key)
-        msg = client.messages.create(model="claude-haiku-4-5", max_tokens=50,
+        msg = client.messages.create(model="claude-haiku-5-5", max_tokens=200,
                                      messages=[{"role": "user", "content": prompt}])
-        reply = (msg.content[0].text or "").strip()
+        reply = _text(msg).strip()
         return reply if _parse_label_string(reply) else ""
     except Exception as e:
         print(f"  ! Ad-copy LLM error: {e}")
@@ -943,9 +958,9 @@ def _brand_llm_verdict(domain: str, evidence: list) -> tuple:
             "\n\nRespond ONLY with JSON: {\"is_brand\": true|false, \"confidence\": \"high\"|\"low\", "
             "\"reason\": \"<max 15 words>\"}. If genuinely unsure, use confidence low."
         )
-        msg = client.messages.create(model="claude-haiku-4-5-20251001", max_tokens=150,
+        msg = client.messages.create(model="claude-haiku-5-5", max_tokens=400,
                                      messages=[{"role": "user", "content": prompt}])
-        raw = (msg.content[0].text if msg.content else "") or ""
+        raw = _text(msg)
         m = re.search(r"\{.*\}", raw, re.S)
         if not m:
             return None, ""

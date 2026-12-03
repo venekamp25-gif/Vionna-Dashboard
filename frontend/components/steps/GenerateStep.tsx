@@ -440,14 +440,15 @@ export function GenerateStep() {
         // reliable call (robust for ANY source language). Falls back to the
         // static table → canonical if the call fails or returns a short list.
         let translated: string[] | null = null;
+        let colorsNote: string | null = null;
         if (canonicalColors.length > 0) {
           try {
             const tr = await api.translateColors({ store, colors: canonicalColors });
             if (Array.isArray(tr.colors) && tr.colors.length === canonicalColors.length) {
               translated = tr.colors;
             }
-          } catch {
-            /* fall back below */
+          } catch (e) {
+            colorsNote = e instanceof Error ? e.message : String(e); // fall back below, and say so
           }
         }
         const colorLabels: Record<string, string> = {};
@@ -469,6 +470,7 @@ export function GenerateStep() {
           colorLabels,
           unverifiedLength: gen.unverified_length ?? [],
           typeMismatch: gen.type_mismatch ?? null,
+          colorsNote,
         };
       }
 
