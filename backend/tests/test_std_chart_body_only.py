@@ -5,19 +5,31 @@
 145-150 cm". They had no chart of their own and got the most common one of the
 store: the chart of a long dress.
 """
+import json
+
+import pytest
+
 import server
 
-SIZES = ['36', '38', '40']
 DRESS = {
     'dk': ['Størrelse', 'Bryst', 'Talje', 'Hofte', 'Hals til kant (for)'],
     'fr': ['Taille', 'Poitrine', 'Tour de taille', 'Bassin', "Gorge à l'ourlet (devant)"],
     'fi': ['Koko', 'Rinta', 'Vyötärö', 'Lantio', 'Kaula-helma (edessä)'],
 }
-DRESS_ROWS = [['36', '86', '69', '95', '145'], ['38', '89', '72', '98', '145'], ['58', '142', '129', '151', '150']]
+DRESS_ROWS = [['36', '86', '69', '95', '145'], ['38', '89', '72', '98', '145'], ['40', '92', '76', '101', '145'],
+              ['58', '142', '129', '151', '150']]
+# letter sizes with the girths of a body (EU/UK chart of the stores)
+BODY_ROWS = [['34', 'XS', '6', '81–87', '62–67', '87–92', '35'], ['36', 'S', '8', '88–93', '68–73', '93–99', '36'],
+             ['38', 'M', '10', '94–98', '74–79', '100–104', '37'], ['40', 'L', '12', '99–104', '80–85', '105–110', '38']]
 
 
 def html(headers, rows):
     return server._chart_table_html(headers, rows)
+
+
+def sizes(*first, step=4, n=4):
+    """n rows S, M, L, XL: every girth goes up by `step`."""
+    return [[lab] + [f'{v + step * i:g}' for v in first] for i, lab in enumerate(('S', 'M', 'L', 'XL', '2XL')[:n])]
 
 
 def cols(h):
@@ -40,25 +52,25 @@ def test_size_code_columns_stay_and_garment_columns_go():
             (['EU-størrelse', 'Størrelse', 'UK-størrelse', 'Bryst', 'Talje', 'Hofte', 'Skulder'], 6),
             (['Taille EU', 'Taille', 'Taille UK', 'Poitrine', 'Tour de taille', 'Hanches', 'Épaules'], 6),
             (['EU-koko', 'Koko', 'UK-koko', 'Rinta', 'Vyötärö', 'Lantio', 'Olkapää'], 6)):
-        row = ['34', 'XS', '6', '81–87', '62–67', '87–92', '35']
-        out = server._std_chart_body_only(html(headers, [row]))
+        out = server._std_chart_body_only(html(headers, BODY_ROWS))
         assert cols(out) == headers[:keep]
-        assert '35<' not in out
+        assert '>35<' not in out
     out = server._std_chart_body_only(html(
         ['Størrelse', 'US', 'Talje', 'Hofte', 'Længde', 'Indvendig benlængde', 'Bottom Length', 'Inseam', 'Ærme'],
-        [['XS', '2', '66', '100', '103', '73', '103', '73', '60']]))
+        [[r[0], '2'] + r[1:] for r in sizes(66, 91, 103, 73, 103, 73, 60)]))
     assert cols(out) == ['Størrelse', 'US', 'Talje', 'Hofte']
 
 
 def test_french_taille_is_the_size_or_the_waist():
-    second_is_size = html(['EU size', 'Taille', 'UK size', 'Poitrine', 'Tour de taille', 'Hanches', 'Épaule'],
-                          [['32', 'XXS', '4', '75–80', '56–61', '81–86', '34'], ['34', 'XS', '6', '81–87', '62–67', '87–92', '35']])
+    second_is_size = html(['EU size', 'Taille', 'UK size', 'Poitrine', 'Tour de taille', 'Hanches', 'Épaule'], BODY_ROWS)
     assert cols(server._std_chart_body_only(second_is_size)) == ['EU size', 'Taille', 'UK size', 'Poitrine', 'Tour de taille', 'Hanches']
-    codes = html(['Taille FR', 'Taille', 'Poitrine', 'Hanches'], [['36', '34-36', '86', '92'], ['38', '38-40', '90', '96']])
-    assert cols(server._std_chart_body_only(codes)) == ['Taille FR', 'Taille', 'Poitrine', 'Hanches']
-    waist = html(['Taille', 'Poitrine', 'Taille', 'Longueur'], [['S', '83', '66', '144'], ['M', '87', '70', '146']])
+    codes = html(['Taille FR', 'Taille', 'Poitrine', 'Tour de taille', 'Hanches'],
+                 [['36', '34-36', '86', '68', '92'], ['38', '38-40', '90', '72', '96'], ['40', '42', '94', '76', '100'],
+                  ['42', '44', '98', '80', '104']])
+    assert cols(server._std_chart_body_only(codes)) == ['Taille FR', 'Taille', 'Poitrine', 'Tour de taille', 'Hanches']
+    waist = html(['Taille', 'Poitrine', 'Taille', 'Longueur'], sizes(83, 66, 144))
     assert cols(server._std_chart_body_only(waist)) == ['Taille', 'Poitrine', 'Taille']
-    unit = html(['Taille', 'Buste (cm)', 'Taille (cm)', 'Longueur (cm)'], [['S', '83', '66', '144']])
+    unit = html(['Taille', 'Buste (cm)', 'Taille (cm)', 'Longueur (cm)'], sizes(83, 66, 144))
     assert cols(server._std_chart_body_only(unit)) == ['Taille', 'Buste (cm)', 'Taille (cm)']
 
 
@@ -75,16 +87,44 @@ def test_bassin_is_hips_and_not_a_measure_in_inches():
 def test_long_words_in_each_language_are_recognised():
     for headers in (['Koko', 'Rinnanympärys (cm)', 'Vyötärönympärys (cm)', 'Lantionympärys (cm)', 'Pituus (cm)'],
                     ['Størrelse', 'Brystomfang (cm)', 'Taljeomkreds (cm)', 'Hofteomkreds (cm)', 'Længde (cm)'],
+                    ['Størrelse', 'Brystomkreds (cm)', 'Livomkreds (cm)', 'Hofteomkreds (cm)', 'Længde (cm)'],
+                    ['Størrelse', 'Bryst', 'Liv', 'Hofter', 'Længde'],
                     ['Größe', 'Brustumfang', 'Taillenumfang', 'Hüftumfang', 'Länge'],
                     ['Size', 'Chest', 'Waist', 'Hips', 'Length']):
-        out = server._std_chart_body_only(html(headers, [['S', '86', '70', '94', '120']]))
+        out = server._std_chart_body_only(html(headers, sizes(86, 70, 94, 120)))
         assert cols(out) == headers[:4], headers
+    # 'livviddemål' is the waist, but 'oliv' or 'olive' is not
+    assert server._sc_col_kind('Oliven', ['1', '2']) == 'garment'
 
 
 def test_a_measure_taken_flat_on_the_garment_is_not_a_body_measure():
-    flat = html(['Taille', 'Largeur à plat aisselle à aisselle', 'Largeur de hanches', 'Longueur'], [['S', '44', '48', '62']])
+    flat = html(['Taille', 'Largeur à plat aisselle à aisselle', 'Largeur de hanches', 'Longueur'], sizes(44, 48, 62))
     assert server._std_chart_body_only(flat) is None
-    assert server._std_chart_body_only(html(['Koko', 'Rinnan leveys', 'Lantion leveys'], [['S', '44', '48']])) is None
+    assert server._std_chart_body_only(html(['Koko', 'Rinnan leveys', 'Lantion leveys'], sizes(44, 48))) is None
+
+
+@pytest.mark.parametrize('what, headers, rows', [
+    ('wide trousers FR (Romy): hips 40 over the waist', ['Taille', 'Tour de hanches (cm)', 'Tour de taille (cm)'], sizes(104, 64)),
+    ('trousers DK/FI (10 names): 34 over', ['Størrelse', 'US', 'Talje', 'Hofte'], [[r[0], '4'] + r[1:] for r in sizes(70, 104)]),
+    ('one knit: bust 7 over the waist', ['Taille', 'US', 'Poitrine', 'Tour de taille'], [[r[0], '4'] + r[1:] for r in sizes(66, 59)]),
+    ('one dress: hips 10 over the waist', ['Taille', 'Poitrine (cm)', 'Tour de taille (cm)', 'Tour de hanche (cm)'], sizes(90, 70, 80)),
+    ('one dress: bust 54 over the waist', ['Taille', 'Poitrine', 'Tour de taille', 'Hanches'], sizes(124, 70, 95)),
+    ('in inches', ['Size', 'Bust', 'Waist', 'Hips'], sizes(33, 26, 36, step=2)),
+    ('a shifted row (Mira)', ['Størrelse', 'Talje', 'Hofte', 'Bukselængde', ''],
+     [['', 'S', '68', '101', '105'], ['', 'M', '72', '105', '106'], ['', 'L', '76', '109', '107'], ['', 'XL', '80', '113', '108']]),
+    ('a girth without a number', ['Størrelse', 'Bryst', 'Talje', 'Hofte'], sizes(86, 69, 95)[:3] + [['XL', '98', '-', '107']]),
+    ('no waist', ['Størrelse', 'Bryst', 'Hofte'], sizes(86, 95)),
+    ('three sizes', ['Størrelse', 'Bryst', 'Talje', 'Hofte'], sizes(86, 69, 95, n=3)),
+])
+def test_one_garment_is_not_a_body(what, headers, rows):
+    assert server._std_chart_body_only(html(headers, rows)) is None, what
+
+
+def test_real_body_charts_of_the_stores_are_accepted():
+    for rows in (sizes(85, 65, 88), sizes(91, 76, 102), sizes(84, 69, 97), sizes(89, 72, 98)):
+        assert server._std_chart_body_only(html(['Størrelse', 'Bryst', 'Talje', 'Hofte'], rows))
+    assert server._std_chart_body_only(html(['Størrelse', 'Talje', 'Hofte'], sizes(71.5, 95)))      # a skirt
+    assert server._std_chart_body_only(html(['Størrelse', 'Bryst', 'Talje'], sizes(89, 71)))
 
 
 def test_a_chart_nobody_else_can_use_is_no_standard():
@@ -119,8 +159,9 @@ def fake_store(monkeypatch, products):
     monkeypatch.setattr(server, '_STD_CHART_CACHE', {})
 
 
-def prod(tags, chart, n=1):
-    return [{'tags': tags, 'metafield': {'value': chart} if chart else None} for _ in range(n)]
+def prod(tags, chart, n=1, name=None):
+    """n different products, or (with a name) n colours of one product."""
+    return [{'title': name or f'N{i}', 'tags': tags, 'metafield': {'value': chart} if chart else None} for i in range(n)]
 
 
 def test_the_standard_of_every_category_is_body_only(monkeypatch):
@@ -139,6 +180,47 @@ def test_the_standard_of_every_category_is_body_only(monkeypatch):
     # shoes keep their own chart (foot length), accessories never get a body chart
     assert server._std_chart_for('dk', 'shoes') == (shoe, 'standard-cat')
     assert server._std_chart_for('dk', 'accessory') == (None, None)
+
+
+def test_every_product_name_has_one_vote(monkeypatch):
+    one = html(['Størrelse', 'Bryst', 'Talje', 'Hofte'], sizes(85, 65, 88))
+    two = html(['Størrelse', 'Bryst', 'Talje', 'Hofte'], sizes(91, 76, 102))
+    fake_store(monkeypatch, prod(['cat:top'], one, 8, name='Romy') + prod(['cat:top'], two, 2))
+    assert server._std_chart_for('dk', 'top') == (two, 'standard-cat')
+    by_cat, overall, votes = server._std_pick([('top', 'Romy', one)] * 8 + [('top', 'A', two), ('top', 'B', two)])
+    assert by_cat == {'top': two} and overall == two and votes == {'top': 2}
+    # the same number of names: the one with the most colours
+    assert server._std_pick([('top', 'A', two), ('top', 'Romy', one), ('top', 'Romy', one)])[0] == {'top': one}
+    # shoes: the most common chart, as it always was
+    s1, s2 = html(['EU', 'Fodlængde (cm)'], [['36', '22.7']]), html(['EU', 'Fodlængde'], [['36', '22.5 9']])
+    assert server._std_pick([('shoes', 'A', s1)] * 5 + [('shoes', 'B', s2), ('shoes', 'C', s2)])[0] == {'shoes': s1}
+    assert server._std_pick([]) == ({}, None, {})
+    assert server._std_pick([('top', None, None), ('shoes', 'X', '  ')]) == ({}, None, {})
+
+
+def test_the_manual_fill_route_uses_the_same_standard(monkeypatch):
+    """It took the raw most common chart: a short dress or a coat got 145 cm again."""
+    dress = html(DRESS['dk'], DRESS_ROWS)
+    body = html(DRESS['dk'][:4], [r[:4] for r in DRESS_ROWS])
+    ps = prod(['cat:dress', 'len:maxi'], dress, 9) + prod(['cat:dress', 'len:mini'], None, 2) + prod(['cat:outerwear'], None, 1)
+    for i, p in enumerate(ps):
+        p['id'] = f'gid://shopify/Product/{i}'
+    fake_store(monkeypatch, ps)
+    monkeypatch.setitem(server.tokens, 'dk', {'access_token': 't'})
+    seen, real = [], server._shopify_call
+
+    def call(method, url, hdrs, json=None, timeout=45):
+        if 'mutation' in json['query']:
+            seen.extend(m['value'] for m in json['variables']['mf'])
+            return Resp({'data': {'metafieldsSet': {'userErrors': []}}})
+        return real(method, url, hdrs, json=json, timeout=timeout)
+    monkeypatch.setattr(server, '_shopify_call', call)
+    view = server.api_fill_missing_size_charts
+    view = getattr(view, '__wrapped__', view)
+    with server.app.test_request_context(json={'store': 'dk', 'aliases': {'outerwear': 'dress'}}):
+        out = view().get_json()
+    assert seen == [body, body, body]
+    assert out['written'] == 3 and out['sources'] == {'dress': 9}
 
 
 def test_too_long_flags_the_wrong_length_and_nothing_else():
@@ -174,17 +256,74 @@ def test_the_daily_audit_counts_live_products_only(monkeypatch):
     assert rep['to_fix'] == 0                    # detection only, the chart is not rewritten here
 
 
+def test_half_a_scan_is_no_result(monkeypatch):
+    monkeypatch.setattr(server, 'shopify_headers', lambda st: {})
+    for body in ({}, {'data': None}, {'data': {'products': None}}):
+        monkeypatch.setattr(server, '_shopify_call', lambda *a, **k: Resp(body))
+        with pytest.raises(RuntimeError):
+            server._size_chart_unit_audit('dk', apply=False)
+
+
 def test_slack_hears_it_only_when_it_gets_worse(monkeypatch):
-    sent = []
-    monkeypatch.setattr(server, '_blog_slack', lambda text, blocks=None: sent.append(text) or True)
+    sent, ok = [], [True]
+    monkeypatch.setattr(server, '_blog_slack', lambda text, blocks=None: sent.append(text) or ok[0])
     audit = {'too_long': 2, 'too_long_samples': [{'handle': 'p0', 'header': 'Hals til kant (for)', 'cm': 150.0}]}
-    assert server._size_chart_too_long_warn('dk', audit, None) is True
+    assert server._size_chart_too_long_warn('dk', audit, None) == 2
     assert 'DK' in sent[0] and 'p0' in sent[0] and '150 cm' in sent[0]
-    assert server._size_chart_too_long_warn('dk', audit, 2) is False
-    assert server._size_chart_too_long_warn('dk', audit, 5) is False
-    assert server._size_chart_too_long_warn('dk', {'too_long': 0}, 2) is False
-    assert server._size_chart_too_long_warn('dk', None, None) is False
-    assert server._size_chart_too_long_warn('dk', {'too_long': 3}, 2) is True
+    assert server._size_chart_too_long_warn('dk', audit, 2) == 2            # the same ones: silence
+    assert server._size_chart_too_long_warn('dk', audit, 5) == 2            # some were fixed
+    assert server._size_chart_too_long_warn('dk', {'too_long': 0}, 2) == 0
+    assert len(sent) == 1
+    assert server._size_chart_too_long_warn('dk', {'too_long': 3}, 2) == 3
     assert len(sent) == 2
+    ok[0] = False                                                          # Slack is down: not told yet
+    assert server._size_chart_too_long_warn('dk', {'too_long': 9}, 3) == 3
     # a broken value never breaks the daily loop
-    assert server._size_chart_too_long_warn('dk', {'too_long': 'x'}, 0) is False
+    assert server._size_chart_too_long_warn('dk', {'too_long': 'x'}, 4) == 4
+    assert server._size_chart_too_long_warn('dk', {'too_long': 1}, 'x') == 0
+
+
+class Stop(Exception):
+    pass
+
+
+def test_the_daily_loop_warns_once_and_loses_nothing(monkeypatch, tmp_path):
+    """ok, ok, audit fails, ok, store fails, ok, Slack down, ok: 1 message for the 2 wrong
+    products, and the third one is told as soon as Slack works again."""
+    path = tmp_path / 'fill.json'
+    sent, day = [], {}
+    monkeypatch.setattr(server, 'SC_FILL_STATE_PATH', str(path))
+    monkeypatch.setattr(server, 'tokens', {'dk': {'access_token': 't'}})
+    monkeypatch.setattr(server, '_std_chart_for', lambda *a, **k: (None, None))
+
+    def fill(store):
+        if day['fill']:
+            raise RuntimeError('network')
+        return {'gaps': 0}
+
+    def audit(store, **k):
+        if day['audit']:
+            raise RuntimeError('network')
+        return {'too_long': day['n'], 'too_long_samples': [], 'errors': []}
+
+    def slack(text, blocks=None):
+        if day['slack_down']:
+            return False
+        sent.append(text)
+        return True
+
+    def sleep(sec):
+        if sec >= 3600:
+            raise Stop
+    monkeypatch.setattr(server, '_size_chart_fill_store', fill)
+    monkeypatch.setattr(server, '_size_chart_unit_audit', audit)
+    monkeypatch.setattr(server, '_blog_slack', slack)
+    monkeypatch.setattr(server.time, 'sleep', sleep)
+    told = []
+    for n, f, a, down in ((2, 0, 0, 0), (2, 0, 0, 0), (2, 0, 1, 0), (2, 0, 0, 0), (2, 1, 0, 0), (2, 0, 0, 0),
+                          (3, 0, 0, 1), (3, 0, 0, 0)):
+        day.update(n=n, fill=f, audit=a, slack_down=down)
+        with pytest.raises(Stop):
+            server._size_chart_fill_loop()
+        told.append((len(sent), json.loads(path.read_text(encoding='utf-8'))['dk']['too_long_told']))
+    assert told == [(1, 2), (1, 2), (1, 2), (1, 2), (1, 2), (1, 2), (1, 2), (2, 3)]

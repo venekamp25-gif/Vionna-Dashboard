@@ -14014,7 +14014,7 @@ def _chart_table_html(headers, rows):
 _SC_STD_SIZE = re.compile(r'^(?:sizes?|tailles?|maat|maten|koko|koot|storrelser?|gro(?:e)?ss?e|us|usa|uk|gb|eu|eur|aus|au|'
                           r'it|fr|de|nl|int|intl|international\w*|kansainvalinen|jp|cn|label|etiket)\b')
 _SC_STD_BUST = re.compile(r'bryst|bust|chest|poitrine|rinta|rinnan|brust|oberweite|borst')
-_SC_STD_WAIST = re.compile(r'talje|waist|tour de taille|vyotaro|taillenumfang|bundweite')
+_SC_STD_WAIST = re.compile(r'talje|livomkreds|livvidde|\bliv\b|waist|tour de taille|vyotaro|taillenumfang|bundweite')
 _SC_STD_HIPS = re.compile(r'hofte|\bhips?\b|hanche|bassin|lantio|huft|heup')
 # measured on the garment lying flat, or only part of it: never a body measure
 _SC_STD_FLAT = re.compile(r'largeur|leveys|width|breite|bredde|breedte|a plat|\bflad|\bunder|\bsous|alarinta')
@@ -14053,10 +14053,44 @@ def _sc_col_kind(header, values, first=False):
     return 'garment'
 
 
+# A garment's own hip or waist has the same header as the body's, so the header alone
+# is not enough. On a body the hips are 20-28 cm over the waist and the bust 12-24 cm
+# (every body chart in the 3 stores, 3 Dec 2026); wide trousers have 34-40, a knit 0-9.
+_SC_BODY_GAP = {'hips': (20, 30), 'bust': (12, 26)}
+_SC_STD_MIN_SIZES = 4
+
+
+def _sc_body_shaped(kinds, rows):
+    """True when these girths can be a person's: every row has its size and a number
+    in each girth, and bust / hips stand in a normal distance to the waist."""
+    gaps = {'hips': [], 'bust': []}
+    for r in rows:
+        if not str(r[0] or '').strip():
+            return False                         # a shifted row
+        girth = {}
+        for k, v in zip(kinds, r):
+            if k in ('bust', 'waist', 'hips'):
+                nums = _sc_numbers([v])
+                if not nums:
+                    return False
+                girth.setdefault(k, sum(nums) / len(nums))
+        for k in gaps:
+            if k in girth and 'waist' in girth:
+                gaps[k].append(girth[k] - girth['waist'])
+    seen = False
+    for k, vals in gaps.items():
+        if vals:
+            seen = True
+            mid = sorted(vals)[len(vals) // 2]
+            if not _SC_BODY_GAP[k][0] <= mid <= _SC_BODY_GAP[k][1]:
+                return False
+    return seen
+
+
 def _std_chart_body_only(html):
     """The same chart with only the size and the body columns, or None when it is
     not usable as a standard: no size column, a header that does not line up with
-    its rows, or fewer than two of bust / waist / hips."""
+    its rows, under 4 sizes, or no waist with a bust or hips that fit a body."""
     chart = _size_chart_from_html(html)
     if not chart or not chart['headers'] or not chart['rows']:
         return None
@@ -14066,9 +14100,9 @@ def _std_chart_body_only(html):
     kinds = [_sc_col_kind(h, [r[i] for r in rows], first=(i == 0)) for i, h in enumerate(headers)]
     if kinds[0] != 'size':
         return None
-    keep = [i for i, k in enumerate(kinds) if k != 'garment']
-    if len({kinds[i] for i in keep} & {'bust', 'waist', 'hips'}) < 2:
+    if len(rows) < _SC_STD_MIN_SIZES or not _sc_body_shaped(kinds, rows):
         return None
+    keep = [i for i, k in enumerate(kinds) if k != 'garment']
     return _chart_table_html([headers[i] for i in keep], [[r[i] for i in keep] for r in rows])
 
 
@@ -14123,6 +14157,8 @@ def _size_chart_unit_audit(store, apply=True, backup_path=None, max_pages=40):
         if body.get('errors'):
             raise RuntimeError(str(body['errors'])[:150])
         conn = ((body.get('data') or {}).get('products') or {})
+        if 'edges' not in conn:
+            raise RuntimeError('no products in the answer')      # a half scan is no result
         for e in (conn.get('edges') or []):
             n = e['node']
             report['scanned'] += 1
@@ -14317,20 +14353,39 @@ def _product_cat_from_tags(tags):
                  if str(t).lower().startswith('cat:') and ':' in str(t)), None) or 'uncategorized'
 
 
+def _std_pick(items):
+    """The standard chart per category and for the whole store. items = (category,
+    product name, chart html). Clothing counts WITHOUT garment measures
+    (_std_chart_body_only) and every product NAME has one vote (one pair of trousers in
+    8 colours is 1 vote, not 8); then the most colours, then the most sizes. Shoes and
+    accessories keep their own most common chart as it is (foot length).
+    → (by_cat, overall, names behind each choice)."""
+    names, colours = {}, {}
+    for cat, name, chart in items:
+        own = cat in _STD_NO_CROSS_CATS
+        std = (chart or '').strip() if own else _std_chart_body_only(chart)
+        if not std:
+            continue
+        for key in ((cat,) if own else (cat, None)):          # None = the whole store
+            names.setdefault(key, {}).setdefault(std, set()).add(str(name or '').strip().lower())
+            colours.setdefault(key, {}).setdefault(std, 0)
+            colours[key][std] += 1
+    best = {}
+    for key, cand in names.items():
+        own = key in _STD_NO_CROSS_CATS
+        best[key] = max(cand, key=lambda c: (0 if own else len(cand[c]), colours[key][c], c.lower().count('<tr')))
+    overall = best.pop(None, None)
+    return best, overall, {cat: len(names[cat][c]) for cat, c in best.items()}
+
+
 def _std_charts_compute(store):
-    """Eén catalogus-scan: meest voorkomende size_chart-HTML per categorie + de
-    overall meest voorkomende apparel-chart (vangnet voor categorieën zonder
-    eigen charts). Kleding telt mee ZONDER kledingstukmaten (_std_chart_body_only);
-    schoenen en accessoires houden hun eigen chart zoals hij is (voetlengte)."""
+    """Eén catalogus-scan: de standaard-chart per categorie + die van de hele winkel
+    (vangnet voor categorieën zonder eigen charts). De keuze zit in _std_pick."""
     hdrs = shopify_headers(store)
     q = ('query($c:String){ products(first:250, after:$c, query:"status:active"){ '
-         'pageInfo{ hasNextPage endCursor } edges{ node{ tags '
+         'pageInfo{ hasNextPage endCursor } edges{ node{ title tags '
          'metafield(namespace:"custom", key:"size_chart"){ value } } } } }')
-    import hashlib as _hl
-    import collections as _col
-    per_cat = _col.defaultdict(_col.Counter)
-    overall = _col.Counter()
-    by_hash = {}
+    items = []
     cursor, pages = None, 0
     while pages < 25:
         pages += 1
@@ -14345,21 +14400,13 @@ def _std_charts_compute(store):
             mv = (n.get('metafield') or {}).get('value')
             if not mv or not mv.strip():
                 continue
-            cat = _product_cat_from_tags(n.get('tags'))
-            std = mv.strip() if cat in _STD_NO_CROSS_CATS else _std_chart_body_only(mv)
-            if not std:
-                continue
-            h = _hl.md5(std.encode('utf-8')).hexdigest()
-            by_hash[h] = std
-            per_cat[cat][h] += 1
-            if cat not in _STD_NO_CROSS_CATS:
-                overall[h] += 1
+            items.append((_product_cat_from_tags(n.get('tags')), n.get('title'), mv))
         pi = conn.get('pageInfo') or {}
         if not pi.get('hasNextPage'):
             break
         cursor = pi.get('endCursor')
-    return {'by_cat': {c: by_hash[hc.most_common(1)[0][0]] for c, hc in per_cat.items() if hc},
-            'overall': by_hash[overall.most_common(1)[0][0]] if overall else None}
+    by_cat, overall, _votes = _std_pick(items)
+    return {'by_cat': by_cat, 'overall': overall}
 
 
 def _std_chart_for(store, cat, force_refresh=False):
@@ -14485,21 +14532,34 @@ def _size_chart_fill_store(store):
     return report
 
 
-def _size_chart_too_long_warn(store, audit, before):
-    """Slack ping when MORE live products than at the last check show a garment
-    length that cannot be right. Not every day again for the same ones."""
+def _size_chart_too_long_warn(store, audit, told):
+    """Slack ping when MORE live products show a garment length that cannot be right
+    than we already told about. Returns the number that is told now: it only goes up
+    when Slack took the message, so a Slack outage means: try again tomorrow."""
     try:
+        told = int(told or 0)
         n = int((audit or {}).get('too_long') or 0)
-        if n <= int(before or 0):
-            return False
+        if n <= told:
+            return n
         ex = ', '.join(f"{x.get('handle')} ({x.get('header')}: {x.get('cm'):g} cm)"
                        for x in (audit.get('too_long_samples') or [])[:3])
-        return _blog_slack(f":straight_ruler: *Size charts {store.upper()}*: {n} live product(s) show a length that "
+        sent = _blog_slack(f":straight_ruler: *Size charts {store.upper()}*: {n} live product(s) show a length that "
                            f"cannot be right for a coat, sweater, top, skirt or short dress. For example: {ex}. "
                            f"Remove that column from their size chart.")
+        return n if sent else told
     except Exception as e:
         print(f'[size-chart] too-long warning failed: {e}')
-        return False
+        return told if isinstance(told, int) else 0
+
+
+def _sc_fill_save(state):
+    try:
+        tmp = SC_FILL_STATE_PATH + '.tmp'
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp, SC_FILL_STATE_PATH)
+    except Exception as e:
+        print(f'[size-chart] state save failed: {e}')
 
 
 def _size_chart_fill_loop():
@@ -14520,24 +14580,25 @@ def _size_chart_fill_loop():
             # Netwerkblips (DNS/connect naar de Shopify-host) mogen een store niet
             # 24u ongevuld laten — 3 pogingen met backoff (FI, 2026-07-15).
             last_err = None
+            told = (state.get(store) or {}).get('too_long_told') or 0   # survives a failed run
             for attempt in range(3):
                 try:
                     _std_chart_for(store, None, force_refresh=True)
                     rep = _size_chart_fill_store(store)
                     # Existing charts: doubled block / inches → cm, once (audit).
-                    before = ((state.get(store) or {}).get('unit_audit') or {}).get('too_long')
                     try:
                         au = _size_chart_unit_audit(store)
                         rep['unit_audit'] = {k: au.get(k) for k in ('scanned', 'with_chart', 'to_fix', 'fixed',
                                                                     'dedup', 'inches', 'too_long',
                                                                     'too_long_samples', 'errors')}
-                        _size_chart_too_long_warn(store, au, before)
+                        told = _size_chart_too_long_warn(store, au, told)
                         if au.get('fixed'):
                             print(f"[size-chart] unit audit {store}: fixed {au['fixed']} "
                                   f"(dedup {au.get('dedup', 0)}, inches {au.get('inches', 0)})")
                     except Exception as e:
                         rep['unit_audit'] = {'error': str(e)[:150]}
                     rep['at'] = datetime.datetime.utcnow().isoformat() + 'Z'
+                    rep['too_long_told'] = told
                     if attempt:
                         rep['attempts'] = attempt + 1
                     state[store] = rep
@@ -14551,15 +14612,9 @@ def _size_chart_fill_loop():
                         time.sleep(20 * (attempt + 1))
             if last_err is not None:
                 all_ok = False
-                state[store] = {'error': str(last_err)[:150], 'attempts': 3,
+                state[store] = {'error': str(last_err)[:150], 'attempts': 3, 'too_long_told': told,
                                 'at': datetime.datetime.utcnow().isoformat() + 'Z'}
-        try:
-            tmp = SC_FILL_STATE_PATH + '.tmp'
-            with open(tmp, 'w', encoding='utf-8') as f:
-                json.dump(state, f, ensure_ascii=False)
-            os.replace(tmp, SC_FILL_STATE_PATH)
-        except Exception as e:
-            print(f'[size-chart] state save failed: {e}')
+            _sc_fill_save(state)     # per store: a restart in between does not repeat the warning
         # Alles gelukt → normale dagritme; anders over een uur opnieuw proberen.
         time.sleep(24 * 3600 if all_ok else 3600)
 
@@ -16051,10 +16106,10 @@ def api_product_type_fix():
 @app.route('/api/fill_missing_size_charts', methods=['POST'])
 @require_droplet_token
 def api_fill_missing_size_charts():
-    """Fallback size charts: for each cat:<x>, take the MOST-COMMON existing chart
-    on that store and write it ONLY to products in that category that currently
-    have NO custom.size_chart (never overwrites a real one). Uses the store's own
-    localized chart. Body: {store, dry_run, categories?[]}."""
+    """Fallback size charts: for each cat:<x>, take the STANDARD chart of that store
+    (_std_pick: body measures only) and write it ONLY to products in that category that
+    currently have NO custom.size_chart (never overwrites a real one). Uses the store's
+    own localized chart. Body: {store, dry_run, categories?[]}."""
     body = request.get_json(silent=True) or {}
     store = body.get('store', 'dk')
     dry = bool(body.get('dry_run'))
@@ -16065,7 +16120,7 @@ def api_fill_missing_size_charts():
     q = ('query($c:String){ products(first:250, after:$c, query:"status:active"){ '
          'pageInfo{ hasNextPage endCursor } edges{ node{ id title tags '
          'metafield(namespace:"custom", key:"size_chart"){ value } } } } }')
-    import hashlib as _hl, collections as _col
+    import collections as _col
     prods = []
     cursor, pages = None, 0
     while pages < 25:
@@ -16093,15 +16148,8 @@ def api_fill_missing_size_charts():
         if not pi.get('hasNextPage'):
             break
         cursor = pi.get('endCursor')
-    # most-common chart per category
-    per_cat = _col.defaultdict(_col.Counter)
-    by_hash = {}
-    for p in prods:
-        if p['chart']:
-            h = _hl.md5(p['chart'].strip().encode('utf-8')).hexdigest()
-            per_cat[p['cat']][h] += 1
-            by_hash[h] = p['chart']
-    std = {cat: by_hash[hc.most_common(1)[0][0]] for cat, hc in per_cat.items() if hc}
+    # the standard chart per category (the same choice as the daily loop)
+    std, _overall, votes = _std_pick([(p['cat'], p['title'], p['chart']) for p in prods if p['chart']])
     # optional overrides: a ready-made chart per cat, or borrow another cat's chart
     provided = body.get('provided') or {}   # {cat: html}
     aliases = body.get('aliases') or {}      # {cat: source_cat}
@@ -16147,7 +16195,7 @@ def api_fill_missing_size_charts():
             except Exception as e:
                 errors.append(str(e)[:120])
     return jsonify({'store': store, 'dry_run': dry,
-                    'sources': {c: hc.most_common(1)[0][1] for c, hc in per_cat.items() if hc},
+                    'sources': votes,
                     'report': report, 'to_fill': len(to_write), 'written': written,
                     'errors': errors[:5]})
 
