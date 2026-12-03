@@ -144,6 +144,7 @@ def test_a_measure_taken_flat_on_the_garment_is_not_a_body_measure():
     ('one row with the hips under the waist', ['Størrelse', 'Talje', 'Hofte'], sizes(68, 92)[:3] + [['XL', '80', '70']]),
     ('trousers: 32 over the waist', ['Størrelse', 'Talje', 'Hofte'], sizes(70, 102)),
     ('no size column', ['Bryst', 'Talje', 'Hofte'], [r[1:] for r in sizes(86, 69, 95)]),
+    ('a row without a size', ['Størrelse', 'Talje', 'Hofte'], sizes(68, 92) + [['', '84', '108']]),
     ('the waist twice', ['Størrelse', 'Talje', 'Talje', 'Hofte'], sizes(68, 70, 92)),
     ('no waist', ['Størrelse', 'Bryst', 'Hofte'], sizes(86, 95)),
     ('three sizes', ['Størrelse', 'Bryst', 'Talje', 'Hofte'], sizes(86, 69, 95, n=3)),
