@@ -14009,15 +14009,27 @@ def _chart_table_html(headers, rows):
 # A product without a chart gets the most common chart of its category. The most
 # common one was the chart of a LONG DRESS: size, bust, waist, hips and "neck to
 # hem 145-150 cm". So coats, sweaters and mini dresses showed 145 cm as well
-# (636 live products, 2 Dec 2026). A garment measure belongs to ONE product; only
+# (446 live products, 3 Dec 2026). A garment measure belongs to ONE product; only
 # the size and the body (bust, waist, hips) are true for every product.
-_SC_STD_SIZE = re.compile(r'^(?:sizes?|tailles?|maat|maten|koko|koot|storrelser?|gro(?:e)?ss?e|us|usa|uk|gb|eu|eur|aus|au|'
-                          r'it|fr|de|nl|int|intl|international\w*|kansainvalinen|jp|cn|label|etiket)\b')
+# A size column holds these words and nothing else ('EU size', 'Taille FR', 'US-str.');
+# the first word alone is not enough: 'De la gorge a l'ourlet' starts with 'De'.
+_SC_STD_SIZE = frozenset(
+    'size sizes taille tailles maat maten koko koot storrelse storrelser str grosse grossen groesse groessen '
+    'us usa uk gb eu eur aus au it fr de dk nl jp cn int intl international internationale internationaal '
+    'kansainvalinen label etiket'.split())
 _SC_STD_BUST = re.compile(r'bryst|bust|chest|poitrine|rinta|rinnan|brust|oberweite|borst')
 _SC_STD_WAIST = re.compile(r'talje|livomkreds|livvidde|\bliv\b|waist|tour de taille|vyotaro|taillenumfang|bundweite')
 _SC_STD_HIPS = re.compile(r'hofte|\bhips?\b|hanche|bassin|lantio|huft|heup')
 # measured on the garment lying flat, or only part of it: never a body measure
-_SC_STD_FLAT = re.compile(r'largeur|leveys|width|breite|bredde|breedte|a plat|\bflad|\bunder|\bsous|alarinta')
+_SC_STD_FLAT = re.compile(r'largeur|leveys|width|breite|bredde|breedte|a plat|\bflad|\bunder|\bsous|alarinta|'
+                          r'rinnan alta|\bhalv|\bdemi|1[/\u2044]2')
+# a length, hem, sleeve or shoulder: the garment, also when a body word stands next
+# to it ('Talje til kant' = waist to hem, 'Hofte til gulv' = hips to floor)
+_SC_STD_HEM = re.compile(r"\bkant\b|\bsom\b|\bgulv|ourlet|\bau sol\b|helma|lattia|\bhem\b|\bfloor|saum|\bzoom")
+_SC_STD_ARM = re.compile(r'skulder|epaule|olka|hartia|shoulder|schulter|schouder|aerme|manche|hiha|sleeve|armel|mouw')
+_SC_STD_LONG = re.compile(r'l(?:ae|a|e)ngd|l(?:ae|a)nge\b|lengte|longueur|pituus|length|inseam|outseam|entrejambe|'
+                          r'hojde|hauteur|korkeus|height|\bhohe|hoogte|\brise\b|jambe|lahke|\blegs?\b|\bben\b|'
+                          r'strakt|straekt|stretch|etire|extensible|venyt')
 
 
 def _sc_numbers(values):
@@ -14033,7 +14045,7 @@ def _sc_col_kind(header, values, first=False):
     (length, sleeve, shoulder, inseam… and everything we do not know)."""
     core, unit = _split_label_unit(_strip_lead_num(header))
     d = _deaccent(core).strip()
-    if _SC_STD_FLAT.search(d):
+    if any(rx.search(d) for rx in (_SC_STD_FLAT, _SC_STD_HEM, _SC_STD_ARM, _SC_STD_LONG)):
         return 'garment'
     if d == 'taille':
         # French 'Taille' is the size, but with a unit, or with girths under it
@@ -14048,32 +14060,38 @@ def _sc_col_kind(header, values, first=False):
         return 'waist'
     if _SC_STD_HIPS.search(d):
         return 'hips'
-    if not unit and (_SC_STD_SIZE.match(d) or (first and not d)):
+    words = set(re.findall(r'[a-z]+', d))
+    if not unit and ((words and words <= _SC_STD_SIZE) or (first and not d)):
         return 'size'
     return 'garment'
 
 
 # A garment's own hip or waist has the same header as the body's, so the header alone
-# is not enough. On a body the hips are 20-28 cm over the waist and the bust 12-24 cm
-# (every body chart in the 3 stores, 3 Dec 2026); wide trousers have 34-40, a knit 0-9.
-_SC_BODY_GAP = {'hips': (20, 30), 'bust': (12, 26)}
+# is not enough. On a body the hips are 21-28 cm over the waist and the bust 11-24 cm
+# (every row of every body chart in the 3 stores, 3 Dec 2026); wide trousers have
+# 34-40, a knit 0-9. Under 50 cm it was measured flat, or it is in inches.
+_SC_BODY_GAP = {'hips': (20, 30), 'bust': (12, 26)}       # the middle row
+_SC_BODY_SLACK = 2                                        # any other row
+_SC_BODY_MIN_CM = 50
 _SC_STD_MIN_SIZES = 4
 
 
 def _sc_body_shaped(kinds, rows):
-    """True when these girths can be a person's: every row has its size and a number
-    in each girth, and bust / hips stand in a normal distance to the waist."""
-    gaps = {'hips': [], 'bust': []}
+    """True when these girths can be a person's: every row has its own size and a
+    number in each girth, and bust / hips stand in a normal distance to the waist."""
+    gaps, labels = {'hips': [], 'bust': []}, set()
     for r in rows:
-        if not str(r[0] or '').strip():
-            return False                         # a shifted row
+        label = str(r[0] or '').strip().lower()
+        if not label or label in labels:
+            return False                # a shifted row, or the same size twice (cm and inches)
+        labels.add(label)
         girth = {}
         for k, v in zip(kinds, r):
             if k in ('bust', 'waist', 'hips'):
                 nums = _sc_numbers([v])
-                if not nums:
+                if not nums or min(nums) < _SC_BODY_MIN_CM:
                     return False
-                girth.setdefault(k, sum(nums) / len(nums))
+                girth[k] = sum(nums) / len(nums)
         for k in gaps:
             if k in girth and 'waist' in girth:
                 gaps[k].append(girth[k] - girth['waist'])
@@ -14081,8 +14099,10 @@ def _sc_body_shaped(kinds, rows):
     for k, vals in gaps.items():
         if vals:
             seen = True
-            mid = sorted(vals)[len(vals) // 2]
-            if not _SC_BODY_GAP[k][0] <= mid <= _SC_BODY_GAP[k][1]:
+            lo, hi = _SC_BODY_GAP[k]
+            if not lo <= sorted(vals)[len(vals) // 2] <= hi:
+                return False
+            if min(vals) < lo - _SC_BODY_SLACK or max(vals) > hi + _SC_BODY_SLACK:
                 return False
     return seen
 
@@ -14090,7 +14110,8 @@ def _sc_body_shaped(kinds, rows):
 def _std_chart_body_only(html):
     """The same chart with only the size and the body columns, or None when it is
     not usable as a standard: no size column, a header that does not line up with
-    its rows, under 4 sizes, or no waist with a bust or hips that fit a body."""
+    its rows, under 4 sizes, a girth twice, or no waist with a bust or hips that fit
+    a body."""
     chart = _size_chart_from_html(html)
     if not chart or not chart['headers'] or not chart['rows']:
         return None
@@ -14098,7 +14119,8 @@ def _std_chart_body_only(html):
     if any(len(r) != len(headers) for r in rows):
         return None
     kinds = [_sc_col_kind(h, [r[i] for r in rows], first=(i == 0)) for i, h in enumerate(headers)]
-    if kinds[0] != 'size':
+    girths = [k for k in kinds if k in ('bust', 'waist', 'hips')]
+    if kinds[0] != 'size' or len(girths) != len(set(girths)):
         return None
     if len(rows) < _SC_STD_MIN_SIZES or not _sc_body_shaped(kinds, rows):
         return None
@@ -14108,14 +14130,16 @@ def _std_chart_body_only(html):
 
 # The height or weight of the PERSON next to the sizes is not a garment measure
 _SC_STD_PERSON = re.compile(r'hojde|height|hauteur du corps|stature|korpergrosse|vaegt|weight|poids|paino|gewicht')
-# No coat, sweater, top or skirt is this long; a midi dress never reaches 150.
-_SC_TOO_LONG_CM = {'outerwear': 130, 'knitwear': 130, 'top': 130, 'skirt': 130, 'swim': 130,
+# sizes along the top ('XS', '4XL', '36', 'S/M'): the numbers under them are no length
+_SC_SIZE_LABEL = re.compile(r'(?:\d{0,2}x{0,4}[sl]|m|\d{1,3}|one ?size)(?:\s*[-/]\s*(?:\d{0,2}x{0,4}[sl]|m|\d{1,3}))?')
+# No sweater, top, skirt or pair of trousers is this long; a midi dress never reaches 150.
+_SC_TOO_LONG_CM = {'outerwear': 140, 'knitwear': 130, 'top': 130, 'skirt': 130, 'swim': 130, 'pants': 130,
                    'dress:mini': 130, 'dress:midi': 150}
 
 
 def _sc_too_long(chart, tags):
     """(header, cm) of a garment column that is too long for this kind of product,
-    or None. Long dresses, trousers and unknown categories are never judged."""
+    or None. Long dresses, shoes, accessories and unknown categories are never judged."""
     if not chart or not chart.get('headers'):
         return None
     if isinstance(tags, str):
@@ -14131,8 +14155,11 @@ def _sc_too_long(chart, tags):
     headers, rows = chart['headers'], [r for r in chart['rows'] if len(r) == len(chart['headers'])]
     for i, h in enumerate(headers):
         vals = [r[i] for r in rows]
-        if i == 0 or _sc_col_kind(h, vals) != 'garment' or _SC_STD_PERSON.search(_deaccent(h)):
+        d = _deaccent(h).strip()
+        if i == 0 or _sc_col_kind(h, vals) != 'garment' or _SC_STD_PERSON.search(d) or _SC_SIZE_LABEL.fullmatch(d):
             continue
+        if _SC_STD_FLAT.search(d) and not (_SC_STD_HEM.search(d) or _SC_STD_LONG.search(d)):
+            continue                                     # a width, not a length
         nums = _sc_numbers(vals)
         if nums and max(nums) >= limit:
             return h, max(nums)
@@ -14147,7 +14174,7 @@ def _size_chart_unit_audit(store, apply=True, backup_path=None, max_pages=40):
     q = ('query($c:String){ products(first:250, after:$c){ pageInfo{ hasNextPage endCursor } '
          'edges{ node{ id legacyResourceId handle title status tags metafield(namespace:"custom", key:"size_chart"){ value } } } } }')
     report = {'store': store, 'scanned': 0, 'with_chart': 0, 'to_fix': 0, 'fixed': 0, 'dedup': 0, 'inches': 0,
-              'too_long': 0, 'too_long_samples': [], 'errors': [], 'samples': [], 'apply': apply}
+              'too_long': 0, 'too_long_samples': [], 'too_long_items': [], 'errors': [], 'samples': [], 'apply': apply}
     to_write, cursor, pages = [], None, 0
     while pages < max_pages:
         pages += 1
@@ -14158,7 +14185,7 @@ def _size_chart_unit_audit(store, apply=True, backup_path=None, max_pages=40):
             raise RuntimeError(str(body['errors'])[:150])
         conn = ((body.get('data') or {}).get('products') or {})
         if 'edges' not in conn:
-            raise RuntimeError('no products in the answer')      # a half scan is no result
+            raise RuntimeError('no products in the answer')      # half a scan is no result
         for e in (conn.get('edges') or []):
             n = e['node']
             report['scanned'] += 1
@@ -14172,9 +14199,10 @@ def _size_chart_unit_audit(store, apply=True, backup_path=None, max_pages=40):
             long_col = _sc_too_long(chart, n.get('tags')) if n.get('status') == 'ACTIVE' else None
             if long_col:
                 report['too_long'] += 1
+                hit = {'handle': n.get('handle'), 'header': long_col[0], 'cm': long_col[1]}
+                report['too_long_items'].append(dict(hit, id=str(n.get('legacyResourceId') or n.get('id'))))
                 if len(report['too_long_samples']) < 5:
-                    report['too_long_samples'].append({'handle': n.get('handle'), 'header': long_col[0],
-                                                       'cm': long_col[1]})
+                    report['too_long_samples'].append(hit)
             fixed, fix = _size_chart_normalise(chart)
             if not fix:
                 continue
@@ -14344,6 +14372,8 @@ _STD_CHART_TTL = 24 * 3600
 # shoes/skirt/swim/top — geverifieerd op alle 3 stores 2026-07-15.
 _STD_NO_CROSS_CATS = {'accessory', 'accessories', 'shoes', 'bag', 'bags',
                       'jewelry', 'jewellery'}
+# a bag, a belt and sunglasses share no sizes: the chart of one says nothing about another
+_STD_NEVER_COPY = _STD_NO_CROSS_CATS - {'shoes'}
 
 
 def _product_cat_from_tags(tags):
@@ -14353,29 +14383,60 @@ def _product_cat_from_tags(tags):
                  if str(t).lower().startswith('cat:') and ':' in str(t)), None) or 'uncategorized'
 
 
+def _std_shoe_chart(html):
+    """The chart as it is when it can be one of shoes: no bust, waist, hips, shoulder,
+    sleeve or hem. Clothing that is tagged as shoes must not set the standard."""
+    chart = _size_chart_from_html(html)
+    if not chart or not chart['rows']:
+        return None
+    for label in list(chart['headers']) + [r[0] for r in chart['rows'] if r]:
+        d = _deaccent(label)
+        if _SC_STD_HEM.search(d) or _SC_STD_ARM.search(d) or _sc_col_kind(label, []) in ('bust', 'waist', 'hips'):
+            return None
+    return html.strip()
+
+
+def _std_pile(std):
+    """Charts with the same numbers are one chart, also when one has 'EU size' and the
+    other 'EU-størrelse' above the column."""
+    t = _size_chart_from_html(std)
+    kinds = tuple(_sc_col_kind(h, [r[i] for r in t['rows']], first=(i == 0)) for i, h in enumerate(t['headers']))
+    cells = tuple(re.sub(r'\s+', '', str(c or '').lower()).replace('\u2013', '-').replace('\u2014', '-').replace(',', '.')
+                  for r in t['rows'] for c in r)
+    return kinds, cells
+
+
 def _std_pick(items):
     """The standard chart per category and for the whole store. items = (category,
     product name, chart html). Clothing counts WITHOUT garment measures
     (_std_chart_body_only) and every product NAME has one vote (one pair of trousers in
-    8 colours is 1 vote, not 8); then the most colours, then the most sizes. Shoes and
-    accessories keep their own most common chart as it is (foot length).
+    8 colours is 1 vote, not 8); then the most colours, then the most sizes. The same
+    numbers are one pile; its headers are the ones most colours have. Shoes keep their
+    own most common chart as it is (foot length); accessories never set one.
     → (by_cat, overall, names behind each choice)."""
-    names, colours = {}, {}
+    votes = {}                                 # key → pile → names, colours, spellings
     for cat, name, chart in items:
+        if cat in _STD_NEVER_COPY:
+            continue
         own = cat in _STD_NO_CROSS_CATS
-        std = (chart or '').strip() if own else _std_chart_body_only(chart)
+        std = _std_shoe_chart(chart) if own else _std_chart_body_only(chart)
         if not std:
             continue
+        pile = std if own else _std_pile(std)
         for key in ((cat,) if own else (cat, None)):          # None = the whole store
-            names.setdefault(key, {}).setdefault(std, set()).add(str(name or '').strip().lower())
-            colours.setdefault(key, {}).setdefault(std, 0)
-            colours[key][std] += 1
-    best = {}
-    for key, cand in names.items():
+            v = votes.setdefault(key, {}).setdefault(pile, {'names': set(), 'html': {}})
+            v['names'].add(str(name or '').strip().lower())
+            v['html'][std] = v['html'].get(std, 0) + 1
+    best, names = {}, {}
+    for key, piles in votes.items():
         own = key in _STD_NO_CROSS_CATS
-        best[key] = max(cand, key=lambda c: (0 if own else len(cand[c]), colours[key][c], c.lower().count('<tr')))
+        top = max(piles.values(), key=lambda v: (0 if own else len(v['names']), sum(v['html'].values()),
+                                                 max(h.lower().count('<tr') for h in v['html'])))
+        best[key] = max(top['html'], key=lambda h: (top['html'][h], h))
+        names[key] = len(top['names'])
     overall = best.pop(None, None)
-    return best, overall, {cat: len(names[cat][c]) for cat, c in best.items()}
+    names.pop(None, None)
+    return best, overall, names
 
 
 def _std_charts_compute(store):
@@ -14395,6 +14456,8 @@ def _std_charts_compute(store):
         if body.get('errors'):
             raise RuntimeError(str(body['errors'])[:150])
         conn = ((body.get('data') or {}).get('products') or {})
+        if 'edges' not in conn:
+            raise RuntimeError('no products in the answer')      # half a scan is no result
         for e in (conn.get('edges') or []):
             n = e['node']
             mv = (n.get('metafield') or {}).get('value')
@@ -14456,6 +14519,8 @@ def _size_chart_fill_store(store):
         if body.get('errors'):
             raise RuntimeError(str(body['errors'])[:150])
         conn = ((body.get('data') or {}).get('products') or {})
+        if 'edges' not in conn:
+            raise RuntimeError('no products in the answer')      # half a scan is no result
         for e in (conn.get('edges') or []):
             n = e['node']
             mv = (n.get('metafield') or {}).get('value')
@@ -14533,23 +14598,25 @@ def _size_chart_fill_store(store):
 
 
 def _size_chart_too_long_warn(store, audit, told):
-    """Slack ping when MORE live products show a garment length that cannot be right
-    than we already told about. Returns the number that is told now: it only goes up
-    when Slack took the message, so a Slack outage means: try again tomorrow."""
+    """Slack ping for live products with a garment length that cannot be right, once per
+    product. Returns the product ids that are told now: a new one only counts as told
+    when Slack took the message (a Slack outage means: try again tomorrow) and one that
+    was fixed drops off."""
+    told = [str(x) for x in told] if isinstance(told, (list, tuple)) else []
     try:
-        told = int(told or 0)
-        n = int((audit or {}).get('too_long') or 0)
-        if n <= told:
-            return n
-        ex = ', '.join(f"{x.get('handle')} ({x.get('header')}: {x.get('cm'):g} cm)"
-                       for x in (audit.get('too_long_samples') or [])[:3])
-        sent = _blog_slack(f":straight_ruler: *Size charts {store.upper()}*: {n} live product(s) show a length that "
-                           f"cannot be right for a coat, sweater, top, skirt or short dress. For example: {ex}. "
+        items = (audit or {}).get('too_long_items') or []
+        ids = [str(x['id']) for x in items]
+        new = [x for x in items if str(x['id']) not in told]
+        if not new:
+            return ids
+        ex = ', '.join(f"{x.get('handle')} ({x.get('header')}: {x.get('cm'):g} cm)" for x in new[:3])
+        sent = _blog_slack(f":straight_ruler: *Size charts {store.upper()}*: {len(new)} live product(s) show a length "
+                           f"that cannot be right for this kind of product. For example: {ex}. "
                            f"Remove that column from their size chart.")
-        return n if sent else told
+        return ids if sent else [i for i in ids if i in told]
     except Exception as e:
         print(f'[size-chart] too-long warning failed: {e}')
-        return told if isinstance(told, int) else 0
+        return told
 
 
 def _sc_fill_save(state):
@@ -14580,7 +14647,7 @@ def _size_chart_fill_loop():
             # Netwerkblips (DNS/connect naar de Shopify-host) mogen een store niet
             # 24u ongevuld laten — 3 pogingen met backoff (FI, 2026-07-15).
             last_err = None
-            told = (state.get(store) or {}).get('too_long_told') or 0   # survives a failed run
+            told = (state.get(store) or {}).get('too_long_told') or []   # survives a failed run
             for attempt in range(3):
                 try:
                     _std_chart_for(store, None, force_refresh=True)
@@ -16134,15 +16201,12 @@ def api_fill_missing_size_charts():
         if body2.get('errors'):
             return jsonify({'error': 'gql', 'detail': str(body2['errors'])[:200]}), 502
         conn = ((body2.get('data') or {}).get('products') or {})
+        if 'edges' not in conn:
+            return jsonify({'error': 'no products in the answer'}), 502      # half a scan is no result
         for e in (conn.get('edges') or []):
             n = e['node']
-            tags = n.get('tags') or []
-            if isinstance(tags, str):
-                tags = [t.strip() for t in tags.split(',')]
-            cat = next((t.split(':', 1)[1].strip().lower() for t in tags
-                        if str(t).lower().startswith('cat:') and ':' in t), None) or 'uncategorized'
             mv = (n.get('metafield') or {}).get('value')
-            prods.append({'id': n.get('id'), 'title': n.get('title'), 'cat': cat,
+            prods.append({'id': n.get('id'), 'title': n.get('title'), 'cat': _product_cat_from_tags(n.get('tags')),
                           'chart': mv if (mv and mv.strip()) else None})
         pi = conn.get('pageInfo') or {}
         if not pi.get('hasNextPage'):
@@ -16150,9 +16214,14 @@ def api_fill_missing_size_charts():
         cursor = pi.get('endCursor')
     # the standard chart per category (the same choice as the daily loop)
     std, _overall, votes = _std_pick([(p['cat'], p['title'], p['chart']) for p in prods if p['chart']])
-    # optional overrides: a ready-made chart per cat, or borrow another cat's chart
-    provided = body.get('provided') or {}   # {cat: html}
-    aliases = body.get('aliases') or {}      # {cat: source_cat}
+    # optional overrides: a ready-made chart per cat, or borrow another cat's chart.
+    # Clothing: body measures only, here too; a shoe chart is never borrowed.
+    provided, aliases = {}, body.get('aliases') or {}      # {cat: html}, {cat: source_cat}
+    for cat, html in (body.get('provided') or {}).items():
+        own = cat in _STD_NO_CROSS_CATS
+        provided[cat] = html if own else _std_chart_body_only(html)
+        if not provided[cat]:
+            return jsonify({'error': f'provided chart for {cat} is not a chart of body measures'}), 400
 
     def chart_for(cat):
         if provided.get(cat):
@@ -16160,7 +16229,7 @@ def api_fill_missing_size_charts():
         if cat in std:
             return std[cat]
         a = aliases.get(cat)
-        if a and a in std:
+        if a in std and not ({a, cat} & _STD_NO_CROSS_CATS):
             return std[a]
         return None
     # collect gaps to fill
