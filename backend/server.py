@@ -13732,7 +13732,8 @@ _UNIT_SUFFIX_RE = re.compile(r'\s*\(?\s*(cm|mm|in(?:ch(?:es)?)?|")\s*\.?\s*\)?\s
 def _split_label_unit(h):
     raw = re.sub(r'\s+', ' ', str(h if h is not None else '').strip())
     m = _UNIT_SUFFIX_RE.search(raw)
-    if m and m.start() > 0:
+    # 'in' glued to a word is the end of that word ('Bassin' = hips), not inches
+    if m and m.start() > 0 and not (m.group(1).lower() == 'in' and raw[m.start(1) - 1].isalpha()):
         return raw[:m.start()].strip(), f' ({m.group(1).lower()})'
     return raw, ''
 
@@ -14004,15 +14005,115 @@ def _chart_table_html(headers, rows):
     return f'<table>{thead}<tbody>{body}</tbody></table>'
 
 
+# ── A STANDARD chart shows the body only ───────────────────────────────────
+# A product without a chart gets the most common chart of its category. The most
+# common one was the chart of a LONG DRESS: size, bust, waist, hips and "neck to
+# hem 145-150 cm". So coats, sweaters and mini dresses showed 145 cm as well
+# (636 live products, 2 Dec 2026). A garment measure belongs to ONE product; only
+# the size and the body (bust, waist, hips) are true for every product.
+_SC_STD_SIZE = re.compile(r'^(?:sizes?|tailles?|maat|maten|koko|koot|storrelser?|gro(?:e)?ss?e|us|usa|uk|gb|eu|eur|aus|au|'
+                          r'it|fr|de|nl|int|intl|international\w*|kansainvalinen|jp|cn|label|etiket)\b')
+_SC_STD_BUST = re.compile(r'bryst|bust|chest|poitrine|rinta|rinnan|brust|oberweite|borst')
+_SC_STD_WAIST = re.compile(r'talje|waist|tour de taille|vyotaro|taillenumfang|bundweite')
+_SC_STD_HIPS = re.compile(r'hofte|\bhips?\b|hanche|bassin|lantio|huft|heup')
+# measured on the garment lying flat, or only part of it: never a body measure
+_SC_STD_FLAT = re.compile(r'largeur|leveys|width|breite|bredde|breedte|a plat|\bflad|\bunder|\bsous|alarinta')
+
+
+def _sc_numbers(values):
+    out = []
+    for v in values:
+        for m in _SC_NUM.findall(str(v or '')):
+            out.append(float(m.replace(',', '.')))
+    return out
+
+
+def _sc_col_kind(header, values, first=False):
+    """What one chart column holds: 'size', 'bust', 'waist', 'hips' or 'garment'
+    (length, sleeve, shoulder, inseam… and everything we do not know)."""
+    core, unit = _split_label_unit(_strip_lead_num(header))
+    d = _deaccent(core).strip()
+    if _SC_STD_FLAT.search(d):
+        return 'garment'
+    if d == 'taille':
+        # French 'Taille' is the size, but with a unit, or with girths under it
+        # (a second 'Taille' next to the size column), it is the waist.
+        nums = _sc_numbers(values)
+        if unit or (not first and nums and min(nums) >= 50):
+            return 'waist'
+        return 'size'
+    if _SC_STD_BUST.search(d):
+        return 'bust'
+    if _SC_STD_WAIST.search(d):
+        return 'waist'
+    if _SC_STD_HIPS.search(d):
+        return 'hips'
+    if not unit and (_SC_STD_SIZE.match(d) or (first and not d)):
+        return 'size'
+    return 'garment'
+
+
+def _std_chart_body_only(html):
+    """The same chart with only the size and the body columns, or None when it is
+    not usable as a standard: no size column, a header that does not line up with
+    its rows, or fewer than two of bust / waist / hips."""
+    chart = _size_chart_from_html(html)
+    if not chart or not chart['headers'] or not chart['rows']:
+        return None
+    headers, rows = chart['headers'], chart['rows']
+    if any(len(r) != len(headers) for r in rows):
+        return None
+    kinds = [_sc_col_kind(h, [r[i] for r in rows], first=(i == 0)) for i, h in enumerate(headers)]
+    if kinds[0] != 'size':
+        return None
+    keep = [i for i, k in enumerate(kinds) if k != 'garment']
+    if len({kinds[i] for i in keep} & {'bust', 'waist', 'hips'}) < 2:
+        return None
+    return _chart_table_html([headers[i] for i in keep], [[r[i] for i in keep] for r in rows])
+
+
+# The height or weight of the PERSON next to the sizes is not a garment measure
+_SC_STD_PERSON = re.compile(r'hojde|height|hauteur du corps|stature|korpergrosse|vaegt|weight|poids|paino|gewicht')
+# No coat, sweater, top or skirt is this long; a midi dress never reaches 150.
+_SC_TOO_LONG_CM = {'outerwear': 130, 'knitwear': 130, 'top': 130, 'skirt': 130, 'swim': 130,
+                   'dress:mini': 130, 'dress:midi': 150}
+
+
+def _sc_too_long(chart, tags):
+    """(header, cm) of a garment column that is too long for this kind of product,
+    or None. Long dresses, trousers and unknown categories are never judged."""
+    if not chart or not chart.get('headers'):
+        return None
+    if isinstance(tags, str):
+        tags = [t.strip() for t in tags.split(',')]
+    cat = _product_cat_from_tags(tags)
+    if cat == 'dress':
+        ln = next((str(t).split(':', 1)[1].strip().lower() for t in (tags or [])
+                   if str(t).lower().startswith('len:')), '')
+        cat = f'dress:{ln}'
+    limit = _SC_TOO_LONG_CM.get(cat)
+    if not limit:
+        return None
+    headers, rows = chart['headers'], [r for r in chart['rows'] if len(r) == len(chart['headers'])]
+    for i, h in enumerate(headers):
+        vals = [r[i] for r in rows]
+        if i == 0 or _sc_col_kind(h, vals) != 'garment' or _SC_STD_PERSON.search(_deaccent(h)):
+            continue
+        nums = _sc_numbers(vals)
+        if nums and max(nums) >= limit:
+            return h, max(nums)
+    return None
+
+
 def _size_chart_unit_audit(store, apply=True, backup_path=None, max_pages=40):
     """Walk every product's custom.size_chart on `store`; charts with a doubled
     block or inch values are rewritten in cm, once. Idempotent. Returns a
     report; with backup_path the old values are appended as JSONL first."""
     hdrs = shopify_headers(store)
     q = ('query($c:String){ products(first:250, after:$c){ pageInfo{ hasNextPage endCursor } '
-         'edges{ node{ id legacyResourceId handle title status metafield(namespace:"custom", key:"size_chart"){ value } } } } }')
+         'edges{ node{ id legacyResourceId handle title status tags metafield(namespace:"custom", key:"size_chart"){ value } } } } }')
     report = {'store': store, 'scanned': 0, 'with_chart': 0, 'to_fix': 0, 'fixed': 0, 'dedup': 0, 'inches': 0,
-              'errors': [], 'samples': [], 'apply': apply}
+              'too_long': 0, 'too_long_samples': [], 'errors': [], 'samples': [], 'apply': apply}
     to_write, cursor, pages = [], None, 0
     while pages < max_pages:
         pages += 1
@@ -14032,6 +14133,12 @@ def _size_chart_unit_audit(store, apply=True, backup_path=None, max_pages=40):
             chart = _size_chart_from_html(mv)
             if not chart:
                 continue
+            long_col = _sc_too_long(chart, n.get('tags')) if n.get('status') == 'ACTIVE' else None
+            if long_col:
+                report['too_long'] += 1
+                if len(report['too_long_samples']) < 5:
+                    report['too_long_samples'].append({'handle': n.get('handle'), 'header': long_col[0],
+                                                       'cm': long_col[1]})
             fixed, fix = _size_chart_normalise(chart)
             if not fix:
                 continue
@@ -14213,7 +14320,8 @@ def _product_cat_from_tags(tags):
 def _std_charts_compute(store):
     """Eén catalogus-scan: meest voorkomende size_chart-HTML per categorie + de
     overall meest voorkomende apparel-chart (vangnet voor categorieën zonder
-    eigen charts)."""
+    eigen charts). Kleding telt mee ZONDER kledingstukmaten (_std_chart_body_only);
+    schoenen en accessoires houden hun eigen chart zoals hij is (voetlengte)."""
     hdrs = shopify_headers(store)
     q = ('query($c:String){ products(first:250, after:$c, query:"status:active"){ '
          'pageInfo{ hasNextPage endCursor } edges{ node{ tags '
@@ -14238,8 +14346,11 @@ def _std_charts_compute(store):
             if not mv or not mv.strip():
                 continue
             cat = _product_cat_from_tags(n.get('tags'))
-            h = _hl.md5(mv.strip().encode('utf-8')).hexdigest()
-            by_hash[h] = mv
+            std = mv.strip() if cat in _STD_NO_CROSS_CATS else _std_chart_body_only(mv)
+            if not std:
+                continue
+            h = _hl.md5(std.encode('utf-8')).hexdigest()
+            by_hash[h] = std
             per_cat[cat][h] += 1
             if cat not in _STD_NO_CROSS_CATS:
                 overall[h] += 1
@@ -14374,6 +14485,23 @@ def _size_chart_fill_store(store):
     return report
 
 
+def _size_chart_too_long_warn(store, audit, before):
+    """Slack ping when MORE live products than at the last check show a garment
+    length that cannot be right. Not every day again for the same ones."""
+    try:
+        n = int((audit or {}).get('too_long') or 0)
+        if n <= int(before or 0):
+            return False
+        ex = ', '.join(f"{x.get('handle')} ({x.get('header')}: {x.get('cm'):g} cm)"
+                       for x in (audit.get('too_long_samples') or [])[:3])
+        return _blog_slack(f":straight_ruler: *Size charts {store.upper()}*: {n} live product(s) show a length that "
+                           f"cannot be right for a coat, sweater, top, skirt or short dress. For example: {ex}. "
+                           f"Remove that column from their size chart.")
+    except Exception as e:
+        print(f'[size-chart] too-long warning failed: {e}')
+        return False
+
+
 def _size_chart_fill_loop():
     """Self-healing size guides: draait kort na iedere (re)start en daarna dagelijks.
     De publish-fallback voorkomt NIEUWE gaten; deze loop dicht BESTAANDE (concurrent-
@@ -14397,10 +14525,13 @@ def _size_chart_fill_loop():
                     _std_chart_for(store, None, force_refresh=True)
                     rep = _size_chart_fill_store(store)
                     # Existing charts: doubled block / inches → cm, once (audit).
+                    before = ((state.get(store) or {}).get('unit_audit') or {}).get('too_long')
                     try:
                         au = _size_chart_unit_audit(store)
                         rep['unit_audit'] = {k: au.get(k) for k in ('scanned', 'with_chart', 'to_fix', 'fixed',
-                                                                    'dedup', 'inches', 'errors')}
+                                                                    'dedup', 'inches', 'too_long',
+                                                                    'too_long_samples', 'errors')}
+                        _size_chart_too_long_warn(store, au, before)
                         if au.get('fixed'):
                             print(f"[size-chart] unit audit {store}: fixed {au['fixed']} "
                                   f"(dedup {au.get('dedup', 0)}, inches {au.get('inches', 0)})")
