@@ -97,7 +97,7 @@ def _publish(monkeypatch, sizes, cat, store='fr', sizes_source='competitor'):
     monkeypatch.setattr(server, 'tokens', {store: {'shop': f'{store}.myshopify.com', 'token': 't'}})
     monkeypatch.setattr(server, '_category_for_publish', lambda data, name, image_url=None: cat)
     monkeypatch.setattr(server, '_publish_tags_for', lambda data, name, c, images=None: ([f'cat:{c}'], None))
-    monkeypatch.setattr(server, '_std_chart_for', lambda s, c: ('', None))
+    monkeypatch.setattr(server, '_std_chart_for', lambda s, c, **k: ('', None))
     monkeypatch.setattr(server, '_size_chart_html', lambda chart, s: '')
 
     def one(**kw):
