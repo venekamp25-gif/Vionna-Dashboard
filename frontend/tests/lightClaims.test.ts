@@ -22,6 +22,12 @@ test("the server's codes read as plain words", () => {
     "not:stopcontact": "no socket needed",
     "not:dimbaar": "not dimmable",
     "not:w30": "not 30 W",
+    "dur:3mo": "3 months",
+    "dur:8h": "8 hours",
+    "dur:1.5h": "1.5 hours",
+    "dur:1d": "1 day",
+    "dur:2w": "2 weeks",
+    "dur:50000h": "50000 hours",
     "something-new": "something-new",
   };
   for (const [code, label] of Object.entries(want)) assert.equal(claimLabel(code), label, code);

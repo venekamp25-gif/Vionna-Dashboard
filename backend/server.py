@@ -28315,6 +28315,58 @@ _LIGHT_NUMWORDS = {
 _LIGHT_NUMWORD_RE = re.compile(r'\b(' + '|'.join(sorted(_LIGHT_NUMWORDS, key=len, reverse=True))
                                + r')[\s-]*(watts?|w)\b(?![-/]|\s*[x×])', re.I)
 
+# Durations: how long a lamp runs on its battery and how long it takes to charge
+# ('tot 3 maanden', 'bis zu 8 Std.', 'fully charged in 3 hours', '3-6 Monate').
+# 2026-12-07: the Sora page said '3 maanden bij 6-8 uur per dag'. No source said
+# it, and nothing here looked at durations, so an invented run time passed
+# generate, the live check and publish. A range gives BOTH ends ('3-6 Monate' =
+# dur:3mo + dur:6mo), so 'tot 6 maanden' is verified by a source with '3-6 Monate'.
+# Minutes and years stay out: 'in 5 minuten geïnstalleerd' and a warranty are no
+# run-time specs. A number word counts ('eight hours of light per charge'), but
+# not one/een/ein: 'op een dag' is no claim. Not a power claim, so an unverified
+# duration is a question for the operator, never the correction retry. Durations
+# are kept out of the generate prompt's spec list: a shop's '30 Tage
+# Geld-zurück' or '24 Stunden versandfertig' is not a spec of the lamp.
+_LIGHT_DUR_WORDS = {
+    'h': ('uur', 'uren', 'stunden', 'stunde', 'std', 'hours', 'hour', 'hrs', 'hr', 'heures', 'heure',
+          'timmar', 'timme'),
+    'd': ('dagen', 'dag', 'tagen', 'tage', 'tag', 'days', 'day', 'jours', 'jour', 'dagar', 'dygn'),
+    'w': ('weken', 'week', 'wochen', 'woche', 'weeks', 'semaines', 'semaine', 'veckor', 'vecka'),
+    'mo': ('maanden', 'maand', 'monaten', 'monate', 'monat', 'months', 'month', 'mois', 'månader', 'månad'),
+}
+_LIGHT_DUR_UNIT_OF = {w: u for u, words in _LIGHT_DUR_WORDS.items() for w in words}
+# A bare 'h' only in lower case ('8h', '8 h d'autonomie'): '60H' is a height.
+_LIGHT_DUR_UNIT = '(' + '|'.join(sorted(_LIGHT_DUR_UNIT_OF, key=len, reverse=True)) + r'|(?-i:h))\b'
+_LIGHT_DUR_NUMWORDS = {w: n for w, n in _LIGHT_NUMWORDS.items() if n > 1}
+# French and Swedish write thousands with a space: '20 000 heures' is 20000, not 0.
+_LIGHT_DUR_AMOUNT = (r'(?:\d{1,3}(?:[   ]\d{3})+(?![\d.,])|\d+(?:[.,]\d+)*|'
+                     + '|'.join(sorted(_LIGHT_DUR_NUMWORDS, key=len, reverse=True)) + ')')
+_LIGHT_DUR_JOIN = r'(?:\s*[-–—]\s*|\s+(?:to|tot|bis|à|till|and|und|en|et|och|or|of|oder|ou|eller)\s+)'
+# A number glued to letters is a code (E27, GU10), not an amount; '000' after
+# '20 ' is the tail of a number; 'om 8 uur' is a time of day.
+_LIGHT_DUR_START = r'(?<![\w.,])(?<!\d[   ])'
+_LIGHT_DUR_RE = re.compile(_LIGHT_DUR_START + r'(?<!\bom\s)(' + _LIGHT_DUR_AMOUNT + r')\s*-?\s*' + _LIGHT_DUR_UNIT,
+                           re.I)
+# ... and the lower end of a range: the '3' of '3-6 Monate' / '3 to 6 months'
+_LIGHT_DUR_LOW_RE = re.compile(_LIGHT_DUR_START + '(' + _LIGHT_DUR_AMOUNT + ')' + _LIGHT_DUR_JOIN + _LIGHT_DUR_AMOUNT
+                               + r'\s*-?\s*' + _LIGHT_DUR_UNIT, re.I)
+
+
+def _light_dur_claim(m):
+    """'dur:' + amount + h|d|w|mo: '8 Std.' = dur:8h, '1,5 uur' = dur:1.5h,
+    '50.000 uur', '50,000 hours' and '50 000 heures' = dur:50000h, 'drei Monate' = dur:3mo."""
+    a = re.sub(r'[   ]', '', m.group(1).lower())
+    if a in _LIGHT_DUR_NUMWORDS:
+        n = str(_LIGHT_DUR_NUMWORDS[a])
+    else:
+        n = re.sub(r'[.,]', '', a) if re.fullmatch(r'\d{1,3}(?:[.,]\d{3})+', a) else a.replace(',', '.')
+        f = float(n)
+        n = str(int(f)) if f.is_integer() else f'{f:g}'
+    return 'dur:' + n + _LIGHT_DUR_UNIT_OF.get(m.group(2).lower(), 'h')
+
+
+_LIGHT_SPEC_PATTERNS += [(_LIGHT_DUR_RE, _light_dur_claim), (_LIGHT_DUR_LOW_RE, _light_dur_claim)]
+
 
 def _light_spec_claims(text):
     """Canonieke spec-claims in een tekst: {'ip44', 'w7', 'k2700', 'e27', 'dimbaar'}.
@@ -31308,8 +31360,10 @@ def api_lighting_generate():
     # Specs die de CONCURRENT zelf noemt — alleen die mogen terugkomen.
     # Let op: dit zijn GENORMALISEERDE claims ('w7', 'k2700'), geen letterlijke
     # brontekst — de prompt mag ze dus niet als citaat presenteren.
+    # Durations (dur:) stay out of this list: on a shop page they are as often a
+    # delivery time or a money-back period as a run time (see _LIGHT_DUR_WORDS).
     known_specs = sorted(c for c in _light_spec_claims(source_text + ' ' + product_title)
-                         if not c.startswith('not:'))
+                         if not c.startswith(('not:', 'dur:')))
     denied_specs = sorted(c[4:] for c in _light_spec_claims(source_text + ' ' + product_title)
                           if c.startswith('not:'))
     spec_rule = (

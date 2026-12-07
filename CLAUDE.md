@@ -428,6 +428,12 @@ Routes: `/api/lighting/*`, all code in server.py. Rules that must stay true:
   stores were read and none has it.
 - **The other shop's names** (`source_names`) are forbidden in the prompt and
   reported when they still stand in a text.
+- **A run time or charge time is a claim** (since v1.337), like watt and lumen:
+  `dur:<n><h|d|w|mo>` ('tot 3 maanden', 'bis zu 8 Std.', 'fully charged in 3
+  hours') must stand in the source, else the operator is asked. A range gives
+  both ends; minutes and years are no claims. Durations stay out of the generate
+  prompt's spec list: a shop's '30 Tage Geld-zurück' is no lamp spec. (The Sora
+  page said '3 maanden bij 6-8 uur/dag' in five languages; no source said it.)
 - **Bundle**: `/bundle_read` turns Kaching, Fast Bundle and Releasit deals into
   pieces + percent, worked out from the live price of one piece. The chosen
   bundle is saved as metafield `tls_portal.kaching_recipe` (json). Kaching has no
