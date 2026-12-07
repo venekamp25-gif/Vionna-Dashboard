@@ -29184,6 +29184,10 @@ def api_lighting_claim_check():
 # The product page layout of a lamp. Measured 2026-12-02: on NL and DE this layout
 # shows no normal price line (the bundle block carries the price), so a lamp gets
 # it there only together with a bundle. On .com every lamp uses it.
+# Every store has its OWN word: each exists only in the live theme of its own store
+# (skill kaching-bundels-portaal, step 6). Shopify takes any word without a sound
+# and then shows its normal product page: until v1.332 every store got the Dutch
+# one, so AMBIENTIFY Svala stood without its bundle page in DE from 2 to 7 Dec 2026.
 _LIGHT_LAYOUTS = {'nl': 'kaching-standaard', 'de': 'standaard-kaching', 'com': 'bestseller-com'}
 _LIGHT_LAYOUT_ALWAYS = ('com',)
 _LIGHT_LAYOUT_TTL = 600
@@ -29422,12 +29426,12 @@ def _light_save_recipe(store, recipe, hdrs):
     return '' if res.get('metafields') else 'Shopify did not confirm it'
 
 
-def _light_layout_exists(store, layout, hdrs):
+def _light_layout_exists(store, layout, hdrs, fresh=False):
     """Is this layout in the live theme? True / False, or None when it could not be
-    checked (never a 'no')."""
+    checked (never a 'no'). fresh = look now, not what was seen in the last ten minutes."""
     key = (store, layout)
     hit = _LIGHT_LAYOUT_CACHE.get(key)
-    if hit and time.time() - hit[0] < _LIGHT_LAYOUT_TTL:
+    if hit and not fresh and time.time() - hit[0] < _LIGHT_LAYOUT_TTL:
         return hit[1]
     q = ('query($f:[String!]){ themes(first:1, roles:[MAIN]){ nodes{ files(filenames:$f, first:2){ nodes{ filename } } } } }')
     data, err = _light_gql(store, hdrs, q, {'f': [f'templates/product.{layout}.json', f'templates/product.{layout}.liquid']},
@@ -29450,6 +29454,25 @@ def _light_layout_for(store, with_bundle, hdrs):
     if _light_layout_exists(store, layout, hdrs) is False:
         return '', (f'the layout "{layout}" is not in the live theme, so this lamp has the normal product page')
     return layout, ''
+
+
+def _light_layout_verify(store, layout, hdrs):
+    """After the write: is the layout the lamp HAS in the live theme of its own store?
+    Looked up fresh, never from memory. (True, '') = it is, or the lamp has the normal
+    page; (False, why) = it is not, so Shopify shows the normal page; (None, why) =
+    could not look. Both are said in the result of that store: never a quiet yes."""
+    if not layout:
+        return True, ''
+    found = _light_layout_exists(store, layout, hdrs, fresh=True)
+    if found:
+        return True, ''
+    if found is False:
+        own = _LIGHT_LAYOUTS.get(store, '')
+        fix = f' Pick "{own}" as its theme template in Shopify' if own and own != layout else ''
+        return False, (f'the layout "{layout}" is not in the live theme of this store, so Shopify shows the normal '
+                       f'product page.{fix}')
+    return None, (f'could not check whether the layout "{layout}" is in the live theme of this store. '
+                  'Look at its page in Shopify')
 
 
 def _light_set_category(store, pid, family, hdrs):
@@ -29766,9 +29789,12 @@ def _light_publish_again(store, ctx, row):
     layout, why = _light_layout_again(store, ctx, now, hdrs)
     if why:
         errors.append(why)
+    in_theme, why = _light_layout_verify(store, layout, hdrs)   # also a page chosen before: said, never changed
+    if why:
+        errors.append(why)
     handle = str(now.get('handle') or row['handle'])
     out = {'product_id': pid, 'reused': True, 'name': str(now.get('title') or row['name']), 'handle': handle,
-           'admin_url': _light_admin_url(store, pid), 'channels': ch_on, 'layout': layout,
+           'admin_url': _light_admin_url(store, pid), 'channels': ch_on, 'layout': layout, 'layout_in_theme': in_theme,
            'images': len(now.get('images') or []), 'variants': len(now.get('variants') or []),
            'collections': first.get('collections') or [], 'metafield_errors': errors}
     if ctx['bundle']:
@@ -29906,11 +29932,12 @@ def _light_publish_store(store, ctx, row, half=None):
     if half:
         layout, warning = _light_layout_again(store, ctx, half, hdrs)
     else:
-        layout, warning = _light_layout_for(
-            store, bool(ctx['bundle']) or (ctx['kaching'] and bool(ctx['legacy_collection'])), hdrs)
-        if ctx['legacy_layout'] and ctx['kaching'] and not ctx['bundle']:
-            layout, warning = ctx['legacy_layout'], ''
-        elif layout and _light_live_first(store, ctx):
+        # An older page asks for the bundle page with 'kaching' plus a collection or a
+        # layout word. Every store then gets its OWN layout: the word that was sent is
+        # never written (it put the Dutch one on DE and .com, where it does not exist).
+        old_tab = ctx['kaching'] and bool(ctx['legacy_collection'] or ctx['legacy_layout'])
+        layout, warning = _light_layout_for(store, bool(ctx['bundle']) or old_tab, hdrs)
+        if layout and _light_live_first(store, ctx):
             layout, warning = '', _light_live_first(store, ctx)
     if warning:
         mf_errors.append(warning)
@@ -29938,6 +29965,17 @@ def _light_publish_store(store, ctx, row, half=None):
     if made != handle:
         mf_errors.append(f'Shopify gave it the web address "{made}", because "{handle}" was already taken')
         handle = made
+    # The page the lamp HAS (Shopify's answer, not what was asked), checked in the live
+    # theme of THIS store after the write.
+    kept = str(prod.get('template_suffix') or '') if not half and 'template_suffix' in prod else layout
+    if kept != layout:
+        asked_s = f'layout "{layout}"' if layout else 'normal product page'
+        kept_s = f'layout "{kept}"' if kept else 'normal product page'
+        mf_errors.append(f'Shopify did not keep the {asked_s}: the lamp has the {kept_s}')
+        layout = kept
+    layout_in_theme, why = _light_layout_verify(store, layout, hdrs)
+    if why:
+        mf_errors.append(why)
 
     # Photos: the proven route of fashion (base64, one request each; a competitor's
     # URL can expire before Shopify fetches it), and we upload PER PHOTO so the
@@ -30083,8 +30121,8 @@ def _light_publish_store(store, ctx, row, half=None):
 
     result = {'product_id': pid, 'handle': handle, 'name': name, 'admin_url': _light_admin_url(store, pid),
               'images': uploaded, 'variants': len(prod.get('variants', [])), 'activated': activated,
-              'channels': channels_on, 'layout': layout, 'collections': collections_on, 'category': not cat_err,
-              'metafield_errors': mf_errors}
+              'channels': channels_on, 'layout': layout, 'layout_in_theme': layout_in_theme,
+              'collections': collections_on, 'category': not cat_err, 'metafield_errors': mf_errors}
     if half:
         result.update(reused=True, finished=True, status='active' if activated else half.get('status'))
     if bundle_res:
@@ -30101,6 +30139,7 @@ def _light_publish_store(store, ctx, row, half=None):
         'option_values': opt_vals_s if option_values else [],
         'option_source': {'name': option_name, 'values': option_values} if option_values else None,
         'kaching': bool(ctx['bundle']) or ctx['kaching'], 'bundle': ctx['bundle'], 'layout': layout or None,
+        'layout_in_theme': layout_in_theme,
         'collections': collections_on, 'published_live': activated,
         # What the operator knew at the moment of publishing.
         'claim_report': ctx['claim_report'].get(store) or None,
