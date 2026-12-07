@@ -1422,8 +1422,10 @@ export const api = {
       `/api/catalog_job/list${store ? `?store=${store}` : ""}`
     ),
 
-  /** Read-only: confirm Meta config + that the token reaches the ad account + page. */
-  metaCheck: () => call<MetaCheckResponse>("/api/meta/check"),
+  /** Read-only: confirm Meta config + that the token reaches the ad account + page.
+   *  authed: this route is gated since 7 Dec 2026 — it was reachable from the open
+   *  internet and gave away the ad-account id, the page id and which secrets are set. */
+  metaCheck: () => call<MetaCheckResponse>("/api/meta/check", { authed: true }),
 
   /** Create PAUSED Meta draft campaigns — one per store, with one Flexible ad per colour
    *  variant + per-store ad copy. Gated (session token). Back-compatible with the old
@@ -1480,10 +1482,12 @@ export const api = {
   metaJobStatus: (id: string) =>
     call<MetaDraftJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`),
 
-  /** Read-only: recent Meta campaigns (id/name/status) — for the link-repair picker. */
+  /** Read-only: recent Meta campaigns (id/name/status) — for the link-repair picker.
+   *  authed: gated since 7 Dec 2026 (campaign names and statuses were public). */
   metaCampaigns: () =>
     call<{ campaigns: { id: string; name: string; status: string }[]; count: number }>(
-      "/api/meta/campaigns"
+      "/api/meta/campaigns",
+      { authed: true }
     ),
 
   /** Repair an existing campaign's ad destination links to the REAL per-store product handle.
