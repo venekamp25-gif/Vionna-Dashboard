@@ -28495,7 +28495,7 @@ _LIGHT_DUR_SHOP_RE = re.compile(
     r'\b(?:'
     # delivery
     r'\w*(?:versand|verzend|verzond|bezorg|zustell|leverans|livraison|frakt)\w*|\w*levering(?!somvang)\w*'
-    r'|\w*liefer(?:ung|zeit|frist|datum)\w*|versend\w*|verschick\w*|verstu(?:ur|urd|urt|ren)\b'
+    r'|\w*levertijd\w*|\w*liefer(?:ung|zeit|frist|datum)\w*|versend\w*|verschick\w*|verstu(?:ur|urd|urt|ren)\b'
     r'|geliefert\b|geleverd\b|zugestellt\b|ship\w*|dispatch\w*|delivered\b|(?<!\bscope\sof\s)deliver(?:y|ies)\b'
     r'|arriv\w*|envo[iy]\w*|exp[ée]di\w*|livr[ée]e?s?\b|skicka\w*|levereras\b'
     r'|in\s+huis\b|bei\s+(?:dir|ihnen)\b|chez\s+vous\b|hos\s+dig\b'
@@ -28521,6 +28521,11 @@ _LIGHT_DUR_SHOP_RE = re.compile(
 _LIGHT_DUR_AFTER_RE = re.compile(r'\b(?:after|nach|na|après|efter|vor|il\s+y\s+a)\s+$', re.I)
 _LIGHT_DUR_AGO_RE = re.compile(r'\s*(?:ago|geleden|sedan)\b', re.I)
 _LIGHT_DUR_TOKEN_RE = re.compile(r'\S+')
+# 'charge' is no battery word in 'free of charge', 'at no extra charge', 'without
+# charge' or 'à notre charge' (review round 3: 'Returns are free of charge within
+# 30 days' verified a run time of 30 days)
+_LIGHT_DUR_NOT_CHARGE_RE = re.compile(
+    r'\b(?:free[-\s]+of|no|extra|at\s+no(?:\s+extra)?|without|notre|votre|la)[-\s]+$', re.I)
 
 
 def _light_dur_word_before(t, a, i):
@@ -28560,6 +28565,9 @@ def _light_dur_is_run_time(t, m):
             b = w.end()
             break
     for c in _LIGHT_DUR_CONTEXT_RE.finditer(t, a, b):
+        if c.group(0).lower() in ('charge', 'charges') and _LIGHT_DUR_NOT_CHARGE_RE.search(
+                t, max(0, c.start() - 20), c.start()):
+            continue
         gap = (c.end(), start) if c.end() <= start else (end, c.start()) if c.start() >= end else None
         if gap and _LIGHT_DUR_SHOP_RE.search(t, *gap):
             continue

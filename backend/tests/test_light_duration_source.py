@@ -560,3 +560,78 @@ def test_any_brief_keeps_every_claim_but_a_run_time_as_on_main():
             ref_conf = [c for c in server._light_spec_conflicts(copy, main) if c != 'not:stopcontact']
             assert [c for c in got.get('unverified', []) if not c.startswith('dur:')] == ref_unv
             assert got.get('conflicting', []) == ref_conf
+
+
+# ── review round 3: 'free of charge' and 'levertijd' ─────────────────────────
+
+@pytest.mark.parametrize('source', [
+    'Returns are free of charge within 30 days.',
+    'Return it within 30 days, free of charge.',
+    'You can return the product free of charge within 30 days.',
+    'Delivery takes 2-4 days and is free of charge.',
+    'Shipping is free of charge and takes 2-4 days.',
+    'Retours à notre charge sous 30 jours.',
+    'Returns within 30 days at no extra charge.',
+    'Free returns within 30 days.',
+])
+def test_free_of_charge_is_no_battery_word(source):
+    assert server._light_source_durations(source) == set()
+
+
+@pytest.mark.parametrize('source, want', [
+    ('Up to 10 hours of light on one charge.', {'dur:10h'}),
+    ('Lasts up to 12 hours per charge.', {'dur:12h'}),
+    ('Charging time: 3-4H', {'dur:3h', 'dur:4h'}),
+    ('Temps de charge : 3 heures', {'dur:3h'}),
+    ('La recharge prend environ 4 à 5 heures.', {'dur:4h', 'dur:5h'}),
+    ('Up to 8 hours without charging.', {'dur:8h'}),
+])
+def test_charge_in_its_battery_sense_still_counts(source, want):
+    assert server._light_source_durations(source) == want
+
+
+def test_a_free_of_charge_returns_block_on_the_page_verifies_nothing():
+    page = ('Motion Sensor Light Bar\n€24.95\nAdd to cart\nWireless LED light bar with a motion sensor. Rechargeable '
+            'via USB-C.\nShipping & Returns\nWe ship within 24 hours. Returns are free of charge within 30 days.')
+    report = server._light_claim_report(
+        {'source_text': page, 'product_title': 'Motion Sensor Light Bar', 'product_type': '',
+         'brief': {'power': 'rechargeable'}},
+        {'com': {'description': 'Lasts up to 30 days on one charge.'}})
+    assert 'dur:30d' in (report.get('com') or {}).get('unverified', [])
+
+
+@pytest.mark.parametrize('source, want', [
+    ('Brandtijd: tot 8 uur Levertijd: 24 uur', {'dur:8h'}),
+    ('Oplaadbaar via USB-C, levertijd 2-4 dagen.', set()),
+    ('Accu 1800 mAh Laadtijd 3 uur Brandtijd tot 8 uur Levertijd 2-4 dagen', {'dur:3h', 'dur:8h'}),
+])
+def test_levertijd_is_shop_talk(source, want):
+    assert server._light_source_durations(source) == want
+
+
+# ── review round 3: every rule of _light_dur_is_run_time has a test that pins it ──
+
+def test_a_title_that_talks_shop_verifies_no_run_time():
+    report = server._light_claim_report(
+        {'source_text': 'Kabellose LED-Lichtleiste mit Bewegungsmelder, magnetische Montage.',
+         'product_title': 'LED Lichtleiste 24h Versand', 'product_type': '', 'brief': {}},
+        {'de': {'description': 'Leuchtet bis zu 24 Stunden.'}})
+    assert 'dur:24h' in (report.get('de') or {}).get('unverified', [])
+
+
+@pytest.mark.parametrize('source, want', [
+    # days, weeks and months after 'after/na' or before 'ago' are how long someone had it
+    ('Na 3 maanden brandt hij nog steeds elke avond.', set()),
+    ('Battery bought 3 months ago, still fine.', set()),
+    # light right after the duration, but a shop word in between
+    ('Free shipping. 30 days return Lighting for every room.', set()),
+    ('30 dagen retour verlichting voor elke kamer.', set()),
+    # a shop word right before the run-time word
+    ('Delivery duration: 3-5 days', set()),
+    # the run-time word more than six words away
+    ('Akku-Tischleuchte aus Eichenholz mit warmem Licht für Terrasse und Garten 30 Tage', set()),
+    # light right after the duration, nothing else
+    ('Geniet van 8 uur licht.', {'dur:8h'}),
+])
+def test_each_run_time_rule_is_pinned(source, want):
+    assert server._light_source_durations(source) == want

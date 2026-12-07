@@ -435,10 +435,11 @@ Routes: `/api/lighting/*`, all code in server.py. Rules that must stay true:
   reading): `_light_claim_source` returns the same string as before, so every
   other claim still leans on the brief, and only its `.durations` (source text +
   title, `_LightClaimSource`) verify a run time. Never blank the brief: a
-  negation then reaches the next feature ('Geen boren nodig' + 'Oplaadbaar' =
-  not:oplaadbaar). In the source a duration only counts as a run time
-  (`_light_dur_is_run_time`, an ALLOW-list; shop-word lists leaked in every
-  language): a battery, charge, burn/shine, run/last, lifespan, timer or sun word
+  negation then reaches the next feature ('Geen boren nodig' + '8 uur brandtijd'
+  + 'Oplaadbaar via USB-C' = not:oplaadbaar). In the source a duration only
+  counts as a run time (`_light_dur_is_run_time`, an ALLOW-list; shop-word lists
+  leaked in every language): a battery, charge ('free of charge' is none),
+  burn/shine, run/last, lifespan, timer or sun word
   within six WORDS in the same sentence or bullet (body_html arrives flattened,
   so not the sentence), with no shop word between them or right before that
   word; or light right after it ('8 uur licht', '8 hours of light'). Days, weeks
