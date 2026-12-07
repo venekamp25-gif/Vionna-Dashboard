@@ -28319,65 +28319,194 @@ _LIGHT_NUMWORD_RE = re.compile(r'\b(' + '|'.join(sorted(_LIGHT_NUMWORDS, key=len
 # ('tot 3 maanden', 'bis zu 8 Std.', 'fully charged in 3 hours', '3-6 Monate').
 # 2026-12-07: the Sora page said '3 maanden bij 6-8 uur per dag'. No source said
 # it, and nothing here looked at durations, so an invented run time passed
-# generate, the live check and publish. A range gives BOTH ends ('3-6 Monate' =
-# dur:3mo + dur:6mo), so 'tot 6 maanden' is verified by a source with '3-6 Monate'.
-# Minutes and years stay out: 'in 5 minuten geïnstalleerd' and a warranty are no
-# run-time specs. A number word counts ('eight hours of light per charge'), but
-# not one/een/ein: 'op een dag' is no claim. Not a power claim, so an unverified
+# generate, the live check and publish. Every amount of a range or a list counts
+# ('3-6 Monate' = dur:3mo + dur:6mo, 'timer 2/4/6 uur', '2, 4, 6 of 8 uur'), so
+# 'tot 6 maanden' is verified by a source with '3-6 Monate'. Minutes and years
+# stay out ('in 5 minuten geïnstalleerd', a warranty), and so does a time of day
+# ('om 22:30 uur', 'van 18.00 tot 23.00 uur'). A number word counts ('eight
+# hours', 'achtstündige', 'twenty-four hours' = 24, never 20 + 4), but not
+# one/een/ein/un/en: 'op een dag' is no claim. Not a power claim, so an unverified
 # duration is a question for the operator, never the correction retry. Durations
-# are kept out of the generate prompt's spec list: a shop's '30 Tage
-# Geld-zurück' or '24 Stunden versandfertig' is not a spec of the lamp.
+# stay out of the generate prompt's spec list, only the source text and the title
+# verify one (never the brief: _light_claim_source), and on the source side a
+# duration in a sentence about the shop is no spec of the lamp
+# (_light_dur_shop_noise: '24 bis 48 Stunden versandfertig', '30 Tage
+# Geld-zurück-Garantie'). The second half came from the review of PR #103.
 _LIGHT_DUR_WORDS = {
     'h': ('uur', 'uren', 'stunden', 'stunde', 'std', 'hours', 'hour', 'hrs', 'hr', 'heures', 'heure',
-          'timmar', 'timme'),
-    'd': ('dagen', 'dag', 'tagen', 'tage', 'tag', 'days', 'day', 'jours', 'jour', 'dagar', 'dygn'),
-    'w': ('weken', 'week', 'wochen', 'woche', 'weeks', 'semaines', 'semaine', 'veckor', 'vecka'),
-    'mo': ('maanden', 'maand', 'monaten', 'monate', 'monat', 'months', 'month', 'mois', 'månader', 'månad'),
+          'timmar', 'timmars', 'timme'),
+    'd': ('dagen', 'dag', 'tagen', 'tage', 'tag', 'days', 'day', 'jours', 'jour', 'dagar', 'dagars', 'dygn',
+          'dygns'),
+    'w': ('weken', 'week', 'wochen', 'woche', 'weeks', 'semaines', 'semaine', 'veckor', 'veckors', 'vecka'),
+    'mo': ('maanden', 'maand', 'mnd', 'monaten', 'monate', 'monat', 'mon', 'months', 'month', 'mths', 'mth',
+           'mois', 'månader', 'månaders', 'månad'),
 }
 _LIGHT_DUR_UNIT_OF = {w: u for u, words in _LIGHT_DUR_WORDS.items() for w in words}
-# A bare 'h' only in lower case ('8h', '8 h d'autonomie'): '60H' is a height.
-_LIGHT_DUR_UNIT = '(' + '|'.join(sorted(_LIGHT_DUR_UNIT_OF, key=len, reverse=True)) + r'|(?-i:h))\b'
-_LIGHT_DUR_NUMWORDS = {w: n for w, n in _LIGHT_NUMWORDS.items() if n > 1}
-# French and Swedish write thousands with a space: '20 000 heures' is 20000, not 0.
-_LIGHT_DUR_AMOUNT = (r'(?:\d{1,3}(?:[   ]\d{3})+(?![\d.,])|\d+(?:[.,]\d+)*|'
-                     + '|'.join(sorted(_LIGHT_DUR_NUMWORDS, key=len, reverse=True)) + ')')
-_LIGHT_DUR_JOIN = r'(?:\s*[-–—]\s*|\s+(?:to|tot|bis|à|till|and|und|en|et|och|or|of|oder|ou|eller)\s+)'
-# A number glued to letters is a code (E27, GU10), not an amount; '000' after
-# '20 ' is the tail of a number; 'om 8 uur' is a time of day.
-_LIGHT_DUR_START = r'(?<![\w.,])(?<!\d[   ])'
-_LIGHT_DUR_RE = re.compile(_LIGHT_DUR_START + r'(?<!\bom\s)(' + _LIGHT_DUR_AMOUNT + r')\s*-?\s*' + _LIGHT_DUR_UNIT,
-                           re.I)
-# ... and the lower end of a range: the '3' of '3-6 Monate' / '3 to 6 months'
-_LIGHT_DUR_LOW_RE = re.compile(_LIGHT_DUR_START + '(' + _LIGHT_DUR_AMOUNT + ')' + _LIGHT_DUR_JOIN + _LIGHT_DUR_AMOUNT
-                               + r'\s*-?\s*' + _LIGHT_DUR_UNIT, re.I)
+# ... and as an adjective: '8-stündige', '8-urige', '8-uurs', '30-tägige', '30-daagse',
+# '2-wöchige', '2-weekse', '3-monatige', '3-maands', 'achtstündige'
+_LIGHT_DUR_STEMS = {'h': ('stündig', 'urig', 'uurs'), 'd': ('tägig', 'dagig', 'daags'),
+                    'w': ('wöchig', 'weeks'), 'mo': ('monatig', 'maands')}
+_LIGHT_DUR_WORD_UNIT = ('(?:' + '|'.join(s + r'\w*' for stems in _LIGHT_DUR_STEMS.values() for s in stems)
+                        + '|' + '|'.join(sorted(_LIGHT_DUR_UNIT_OF, key=len, reverse=True)) + r')\b')
+# Number words from two up. one/een/ein/un/en stay out ('op een dag', 'une heure de
+# route'), and so does the French 'onze' (11): in Dutch it means 'our'.
+_LIGHT_DUR_NUMWORDS = {
+    'two': 2, 'three': 3, 'four': 4, 'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9, 'ten': 10,
+    'eleven': 11, 'twelve': 12, 'thirteen': 13, 'fourteen': 14, 'fifteen': 15, 'sixteen': 16, 'seventeen': 17,
+    'eighteen': 18, 'nineteen': 19, 'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50, 'sixty': 60,
+    'seventy': 70, 'eighty': 80, 'ninety': 90,
+    'twee': 2, 'drie': 3, 'vier': 4, 'vijf': 5, 'zes': 6, 'zeven': 7, 'acht': 8, 'negen': 9, 'tien': 10,
+    'elf': 11, 'twaalf': 12, 'dertien': 13, 'veertien': 14, 'vijftien': 15, 'zestien': 16, 'zeventien': 17,
+    'achttien': 18, 'negentien': 19, 'twintig': 20, 'dertig': 30, 'veertig': 40, 'vijftig': 50, 'zestig': 60,
+    'anderhalf': 1.5,
+    'zwei': 2, 'drei': 3, 'fünf': 5, 'sechs': 6, 'sieben': 7, 'neun': 9, 'zehn': 10, 'zwölf': 12,
+    'dreizehn': 13, 'vierzehn': 14, 'fünfzehn': 15, 'sechzehn': 16, 'siebzehn': 17, 'achtzehn': 18,
+    'neunzehn': 19, 'zwanzig': 20, 'dreißig': 30, 'vierzig': 40, 'fünfzig': 50, 'sechzig': 60,
+    'anderthalb': 1.5,
+    'deux': 2, 'trois': 3, 'quatre': 4, 'cinq': 5, 'sept': 7, 'huit': 8, 'neuf': 9, 'dix': 10, 'douze': 12,
+    'treize': 13, 'quatorze': 14, 'quinze': 15, 'seize': 16, 'vingt': 20, 'trente': 30, 'quarante': 40,
+    'cinquante': 50, 'soixante': 60,
+    'två': 2, 'tre': 3, 'fyra': 4, 'fem': 5, 'sex': 6, 'sju': 7, 'åtta': 8, 'nio': 9, 'tio': 10, 'elva': 11,
+    'tolv': 12, 'tretton': 13, 'fjorton': 14, 'femton': 15, 'sexton': 16, 'sjutton': 17, 'arton': 18,
+    'nitton': 19, 'tjugo': 20, 'trettio': 30, 'fyrtio': 40, 'femtio': 50, 'sextio': 60,
+}
+_LIGHT_DUR_NUMPARTS = dict(_LIGHT_DUR_NUMWORDS, one=1, un=1, une=1)
+_LIGHT_DUR_NUMWORD = '(?:' + '|'.join(sorted(_LIGHT_DUR_NUMWORDS, key=len, reverse=True)) + ')'
+# 'twenty-four' / 'forty eight' / 'dix-huit' / 'vingt et un' are ONE number
+_LIGHT_DUR_COMPOUND = (
+    r'(?:(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[-\s](?:three|seven|eight|four|five|nine|one|two|six)'
+    r'|(?:cinquante|quarante|soixante|trente|vingt|dix)(?:[-\s]et)?[-\s](?:quatre|trois|deux|cinq|sept|huit|neuf|six|une|un))')
+# French and Swedish write thousands with a (narrow) space: '20 000 heures' is 20000, not 0
+_LIGHT_DUR_SPACE = ' \xa0' + chr(0x202f)
+_LIGHT_DUR_AMOUNT = (r'(?:\d{1,3}(?:[' + _LIGHT_DUR_SPACE + r']\d{3}){1,4}(?!\d)'     # 20 000
+                     r'|\d{1,3}(?:[.,]\d{3}){1,4}(?![.,]?\d)'                          # 50.000, 50,000
+                     r'|\d+(?:[.,]\d+(?![.,]\d))?'                                     # 8, 1,5, 2.5
+                     r'|' + _LIGHT_DUR_COMPOUND + '|' + _LIGHT_DUR_NUMWORD + ')')
+_LIGHT_DUR_JOIN = r'(?:\s*[-–—~/]\s*|\s*,\s*|\s+(?:to|tot|bis|à|a|till|and|und|en|et|och|or|of|oder|ou|eller)\s+)'
+# Where an amount may start: not glued to letters (E27, GU10) or to '1.' / '22:'
+# ('ca.8 uur' is read), not 'om 8 uur' (a time of day), and not the '000' of
+# '20 000' (only three digits after a number and a space are its tail: 'IP44 8 uur'
+# is read).
+_LIGHT_DUR_START = (r'(?<!\w)(?<!\d[.,:])(?<!\bom\s)(?<!\bom\s\s)(?<!\bomstreeks\s)'
+                    r'(?!(?<=\d[' + _LIGHT_DUR_SPACE + r'])\d{3}(?!\d))')
+# One match = one amount or a range/list of them + '+' + the unit. A bare 'h' only
+# in lower case or glued to a digit like 'u' ('8h', '8 h', '8H', '3-4H', '6-8u'):
+# '60 H' with a space is a height, and 'eighth' is no 'eight h'.
+_LIGHT_DUR_RE = re.compile(
+    _LIGHT_DUR_START
+    + r'(?P<amts>' + _LIGHT_DUR_AMOUNT + r'(?:' + _LIGHT_DUR_JOIN + _LIGHT_DUR_AMOUNT + r'){0,8})\+?'
+    + r'(?:\s*(?:-\s*)?(?P<w>' + _LIGHT_DUR_WORD_UNIT + r')'
+    + r'|(?<=[\d+])\s*(?:-\s*)?(?P<h>(?-i:h))\b'
+    + r'|(?<=\d)(?P<a>(?-i:[Hu]))\b)', re.I)
+_LIGHT_DUR_AMOUNT_RE = re.compile(_LIGHT_DUR_AMOUNT, re.I)
+_LIGHT_DUR_CLOCK_RE = re.compile(r'\d{1,2}[.:][0-5]\d')
 
 
-def _light_dur_claim(m):
-    """'dur:' + amount + h|d|w|mo: '8 Std.' = dur:8h, '1,5 uur' = dur:1.5h,
-    '50.000 uur', '50,000 hours' and '50 000 heures' = dur:50000h, 'drei Monate' = dur:3mo."""
-    a = re.sub(r'[   ]', '', m.group(1).lower())
-    if a in _LIGHT_DUR_NUMWORDS:
-        n = str(_LIGHT_DUR_NUMWORDS[a])
+def _light_dur_value(a):
+    """'8' / '1,5' / '50.000' / '20 000' / 'acht' / 'twenty-four' / 'dix-huit'
+    -> '8' / '1.5' / '50000' / '20000' / '8' / '24' / '18'."""
+    a = ' '.join(a.lower().split())         # a no-break space is a space too
+    if a[:1].isdigit():
+        n = (int(re.sub(r'\D', '', a)) if re.fullmatch(r'\d{1,3}(?:[ .,]\d{3})+', a)
+             else float(a.replace(',', '.')))
     else:
-        n = re.sub(r'[.,]', '', a) if re.fullmatch(r'\d{1,3}(?:[.,]\d{3})+', a) else a.replace(',', '.')
-        f = float(n)
-        n = str(int(f)) if f.is_integer() else f'{f:g}'
-    return 'dur:' + n + _LIGHT_DUR_UNIT_OF.get(m.group(2).lower(), 'h')
+        n = sum(_LIGHT_DUR_NUMPARTS[p] for p in re.split(r'[-\s]+', a) if p != 'et')
+    return str(int(n)) if float(n).is_integer() else f'{n:.6f}'.rstrip('0').rstrip('.')
 
 
-_LIGHT_SPEC_PATTERNS += [(_LIGHT_DUR_RE, _light_dur_claim), (_LIGHT_DUR_LOW_RE, _light_dur_claim)]
+def _light_dur_unit(word):
+    w = str(word or '').lower()
+    if w in _LIGHT_DUR_UNIT_OF:
+        return _LIGHT_DUR_UNIT_OF[w]
+    return next((u for u, stems in _LIGHT_DUR_STEMS.items() if w.startswith(stems)), 'h')    # h, H, u
 
 
-def _light_spec_claims(text):
+def _light_dur_claims(m):
+    """Every amount of one duration: '8 Std.' = [dur:8h], '6-8 uur' = [dur:6h,
+    dur:8h], '1,5 uur' = [dur:1.5h], 'drei Monate' = [dur:3mo]; [] for a time of day."""
+    unit = _light_dur_unit(m.group('w') or m.group('h') or m.group('a'))
+    amounts = [a.group(0) for a in _LIGHT_DUR_AMOUNT_RE.finditer(m.group('amts'))]
+    if unit == 'h' and any(_LIGHT_DUR_CLOCK_RE.fullmatch(a) for a in amounts):
+        return []           # 'om 22.30 uur', 'van 18.00 tot 23.00 uur'
+    if re.fullmatch(r'1\s*/\s*[234]', m.group('amts')):
+        return []           # '1/2 uur' is half an hour, no list of two
+    return ['dur:' + _light_dur_value(a) + unit for a in amounts]
+
+
+def _light_dur_blank(text):
+    """The text without its durations."""
+    return _LIGHT_DUR_RE.sub(' ', str(text or ''))
+
+
+# A duration in a sentence about the SHOP is no spec of the lamp: delivery time,
+# return period, money-back days, warranty, a review ('seit 3 Monaten'), service
+# hours. Only for the source: our own copy is checked as it is. What is in the box
+# is no shop talk ('Lieferumfang', 'geleverd met', 'delivered with': a spec table
+# has it next to 'Lebensdauer: 20.000 Stunden'), and 'since' and its kin only
+# count before a number ('since it charges by USB').
+_LIGHT_SHOP_NOISE_RE = re.compile(
+    r'\b(?:'
+    # NL
+    r'\w*verzend\w*|verzonden|verstu(?:ur|urd|urt|ren)\b|\w*levering(?!somvang)\w*|levertijd\w*|leverbaar|'
+    r'leverdatum|geleverd\b(?!\s+met)|\w*bezorg\w*|\w*retour\w*|terugstu\w*|terugbeta\w*|bedenktijd|'
+    r'geld\s+terug|proefperiode|klantenservice|bereikbaar|geleden|'
+    # DE
+    r'\w*versand\w*|\w*verschick\w*|\w*liefer(?!t\b|n\b|umfang)\w*|geliefert\b(?!\s+mit)|\w*zustell\w*|'
+    r'\w*rückgabe\w*|\w*rücksend\w*|\w*zurück(?:zu|ge)?(?:geb|send|schick)\w*|\w*widerruf\w*|'
+    r'\w*geld[-\s]zurück\w*|\w*kundenservice\w*|\w*kundendienst\w*|erreichbar|\w*bewertung\w*|'
+    r'\w*rezension\w*|risikofrei|'
+    # NL, DE, FR, SV: garantie / Herstellergarantie / garanti, not 'garantiert' (guaranteed)
+    r'\w*garanti(?!ert)\w*|'
+    # EN
+    r'ship\w*|(?<!\bscope\sof\s)deliver(?:y|ies)\b(?!\s+(?:includes?|contents?))|delivered\b(?!\s+with)|'
+    r'dispatch\w*|return\w*|refund\w*|money[-\s]back|guarantees?\b|warrant(?:y|ies)\b|customer\s+service|'
+    r'support\b|review\w*|ago\b|trial\w*|'
+    # FR
+    r'livraison\w*|livrée?s?\b(?!\s+avec)|livr(?:ons|ez)\b|exp[ée]di\w*|rembours\w*|'
+    r'service\s+client\w*|avis\b|essai\w*|'
+    # SV
+    r'leverans\w*|levereras\b(?!\s+med)|skickas\b(?!\s+med)|\w*frakt\w*|retur\w*|ångerrätt\w*|'
+    r'pengarna\s+tillbaka|kundtjänst\w*|recension\w*|öppet\s+köp|'
+    r'(?:since|seit|sinds|depuis|sedan)\s+(?:\S+\s+)?(?:\d|' + _LIGHT_DUR_NUMWORD + r'\b)'
+    r')', re.I)
+# The delivery verbs a lamp uses too ('bulbs that deliver a continuous glow for up
+# to 20 hours', 'levert tot 8 uur licht', 'liefert 8 Stunden Licht'): shop talk
+# only when the sentence names no light ('Wij leveren binnen 24 uur').
+_LIGHT_SHOP_VERB_RE = re.compile(
+    r'\b(?:levert|leveren|liefert|liefern|deliver|delivers|delivering|livre|livrent|levererar)\b', re.I)
+_LIGHT_DUR_LIGHT_WORD_RE = re.compile(
+    r'\b(?:lights?\b|lighting|glow\w*|illuminat\w*|brightness|lumens?\b|run\s?time|battery\s+life|licht\w*|'
+    r'leuchtet|leuchtdauer|leuchtzeit|leuchtkraft|\w*laufzeit|brand(?:t|duur|tijd)\b|lumière\w*|éclairage|'
+    r'autonomie|ljus\w*|belysning\w*)', re.I)
+# Where a sentence ends: . ! ? ; • | or a new line, never the dot of '1.5' or of 'ca.'
+_LIGHT_DUR_SENTENCE_END_RE = re.compile(
+    r'[!?;•|\r\n]|(?<!\bca)(?<!\bmax)(?<!\bmin)(?<!\binkl)(?<!\bincl)(?<!\bong)(?<!\benv)(?<!\bapprox)'
+    r'(?<!\bbzw)(?:(?<!\d)\.|\.(?!\d))', re.I)
+
+
+def _light_dur_shop_noise(t, start, end):
+    """True when the duration t[start:end] stands in a sentence (at most 80
+    characters on either side) about shipping, returns, warranty, reviews or service."""
+    a, b = max(0, start - 80), min(len(t), end + 80)
+    for m in _LIGHT_DUR_SENTENCE_END_RE.finditer(t, a, start):
+        a = m.end()
+    m = _LIGHT_DUR_SENTENCE_END_RE.search(t, end, b)
+    b = m.start() if m else b
+    return bool(_LIGHT_SHOP_NOISE_RE.search(t, a, b)
+                or (_LIGHT_SHOP_VERB_RE.search(t, a, b) and not _LIGHT_DUR_LIGHT_WORD_RE.search(t, a, b)))
+
+
+def _light_spec_claims(text, source=False):
     """Canonieke spec-claims in een tekst: {'ip44', 'w7', 'k2700', 'e27', 'dimbaar'}.
     Waarde EN eenheid zitten in de claim, zodat 'IP44' en 'IP65' verschillende
     claims zijn (v1 vergeleek soms alleen het bestaan van het woord).
     Ontkenning wordt een eigen claim ('not:dimbaar'), zodat "niet dimbaar" nooit
-    als "dimbaar" gelezen wordt."""
-    return set(_light_spec_where(text))
+    als "dimbaar" gelezen wordt. source=True: the competitor's text, whose
+    delivery times and warranty periods are no run times (_light_dur_shop_noise)."""
+    return set(_light_spec_where(text, source=source))
 
 
-def _light_spec_where(text):
+def _light_spec_where(text, source=False):
     """{claim: the words around it}: the same claims as _light_spec_claims, with
     the piece of text each one stands in, so the operator sees WHAT to check."""
     t = str(text or '')
@@ -28406,6 +28535,15 @@ def _light_spec_where(text):
                 out.setdefault(norm(m), _around(t_pos, m))
             except Exception:
                 continue
+    # Durations: one match can hold several ('6-8 uur', 'timer 2/4/6 uur')
+    for m in _LIGHT_DUR_RE.finditer(t_pos):
+        try:
+            if source and _light_dur_shop_noise(t_pos, m.start(), m.end()):
+                continue
+            for c in _light_dur_claims(m):
+                out.setdefault(c, _around(t_pos, m))
+        except Exception:
+            continue
     return out
 
 
@@ -28415,7 +28553,7 @@ def _light_unverified_claims(generated_text, source_text):
     bron ('niet dimbaar') maakt de positieve claim automatisch ongeverifieerd,
     want 'dimbaar' zit dan niet in de bron-set."""
     ours = _light_spec_claims(generated_text)
-    theirs = _light_spec_claims(source_text)
+    theirs = _light_spec_claims(source_text, source=True)
     return sorted(c for c in (ours - theirs) if not c.startswith('not:'))
 
 
@@ -28450,7 +28588,10 @@ def _light_claim_source(source_text, product_title='', product_type='', brief=No
     plus the type words and the brief that were read from them. The prompt ORDERS
     the writer to say 'stekkerlamp', so that word can never be an unverified
     socket claim. The brief's own power guess only counts when the source itself
-    says something about power: a model guess must not verify a model claim."""
+    says something about power: a model guess must not verify a model claim.
+    For the same reason a run time only counts from the source text and the
+    title: the durations in the brief and the type words are blanked (PR #103
+    review: features 'batterij gaat tot 3 maanden mee' verified the copy)."""
     brief = brief if isinstance(brief, dict) else {}
     types = brief.get('type') if isinstance(brief.get('type'), dict) else {}
     source_text, product_title = str(source_text or ''), str(product_title or '')
@@ -28459,9 +28600,9 @@ def _light_claim_source(source_text, product_title='', product_type='', brief=No
                     'battery': 'oplaadbaar', 'solar': 'solar'}.get(str(brief.get('power') or '').lower(), '')
                    if src_power else '')
     feats = brief.get('features') if isinstance(brief.get('features'), list) else []
-    out = ' '.join([source_text, product_title, str(product_type or ''),
-                    ' '.join(str(types.get(k) or '') for k in ('nl', 'de', 'com')),
-                    str(brief.get('what') or ''), ' '.join(str(f) for f in feats), brief_power])
+    read_from_it = ' '.join([str(product_type or ''), ' '.join(str(types.get(k) or '') for k in ('nl', 'de', 'com')),
+                             str(brief.get('what') or ''), ' '.join(str(f) for f in feats), brief_power])
+    out = ' '.join([source_text, product_title, _light_dur_blank(read_from_it)])
     # A lamp on its own battery or on the sun has no cable to the wall.
     if _light_spec_claims(out) & {'oplaadbaar', 'solar'}:
         out += ' draadloos'

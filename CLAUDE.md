@@ -430,10 +430,17 @@ Routes: `/api/lighting/*`, all code in server.py. Rules that must stay true:
   reported when they still stand in a text.
 - **A run time or charge time is a claim** (since v1.337), like watt and lumen:
   `dur:<n><h|d|w|mo>` ('tot 3 maanden', 'bis zu 8 Std.', 'fully charged in 3
-  hours') must stand in the source, else the operator is asked. A range gives
-  both ends; minutes and years are no claims. Durations stay out of the generate
-  prompt's spec list: a shop's '30 Tage Geld-zurück' is no lamp spec. (The Sora
-  page said '3 maanden bij 6-8 uur/dag' in five languages; no source said it.)
+  hours') must stand in the source TEXT or the product TITLE, else the operator
+  is asked. The brief and the type words never verify one: their durations are
+  blanked in `_light_claim_source` (they are the model's reading). On the source
+  side a duration in a sentence about the shop is ignored (`_light_dur_shop_noise`:
+  shipping, returns, money-back, warranty, reviews, customer service: '24 bis 48
+  Stunden versandfertig', '30 Tage Geld-zurück-Garantie'); our own copy is read
+  as it is. Every amount of a range or list counts ('6-8 uur', 'timer 2/4/6 uur');
+  '8+ uur', '8H', '6-8u', 'achtstündige', 'twenty-four hours' (24) are read; a
+  time of day ('om 22:30 uur', '18.00-23.00 uur'), minutes and years are no
+  claims. Durations stay out of the generate prompt's spec list. (The Sora page
+  said '3 maanden bij 6-8 uur/dag' in five languages; no source said it.)
 - **Bundle**: `/bundle_read` turns Kaching, Fast Bundle and Releasit deals into
   pieces + percent, worked out from the live price of one piece. The chosen
   bundle is saved as metafield `tls_portal.kaching_recipe` (json). Kaching has no
