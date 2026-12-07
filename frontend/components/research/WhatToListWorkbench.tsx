@@ -160,6 +160,27 @@ export function WhatToListWorkbench() {
   const [trafficRefreshing, setTrafficRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [discoverMsg, setDiscoverMsg] = useState<string | null>(null);
+  // De CSV's gaan sinds de poort van 7 dec via een fetch-met-token in plaats van
+  // een <a href>. Daarom hebben ze hier een eigen bezig/fout-staat nodig: een
+  // mislukte download is nu een melding op de pagina, geen lege tab.
+  const [csvBusy, setCsvBusy] = useState<"stores" | "products" | "bestsellers" | null>(null);
+  const [csvMsg, setCsvMsg] = useState<string | null>(null);
+
+  const downloadCsv = async (
+    what: "stores" | "products" | "bestsellers",
+    opts?: { category?: string; onlyOk?: boolean; domain?: string },
+  ) => {
+    setCsvBusy(what);
+    setCsvMsg(null);
+    try {
+      await api.downloadWtlExport(what, funnelMarket, opts);
+    } catch (e) {
+      setCsvMsg(`✕ CSV mislukt: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCsvBusy(null);
+    }
+  };
+
   // Live progress of a discovery run: found stores appear here one by one while
   // the job runs (the old version showed nothing for up to 10 minutes).
   const [discoverLive, setDiscoverLive] = useState<DiscoverLive | null>(null);
@@ -1165,25 +1186,32 @@ export function WhatToListWorkbench() {
                 ? "Checking niche…"
                 : `🧵 Check niche${(wtlStores?.niche_missing ?? 0) > 0 ? ` (${wtlStores?.niche_missing})` : ""}`}
             </button>
-            <a
-              href={api.wtlExportUrl("stores", funnelMarket, { onlyOk: false })}
-              className="text-accent hover:underline"
+            <button
+              type="button"
+              onClick={() => void downloadCsv("stores", { onlyOk: false })}
+              disabled={csvBusy !== null}
+              className="text-accent hover:underline disabled:opacity-50"
               title="Download the full ranked store list (score, exact local/total visits, trend) as a CSV for Excel / Google Sheets"
             >
-              ⬇ Stores CSV
-            </a>
-            <a
-              href={api.wtlExportUrl("products", funnelMarket, {
-                category: funnelType?.category ?? undefined,
-                onlyOk: onlyEnough,
-              })}
-              className="text-accent hover:underline"
+              {csvBusy === "stores" ? "Downloading…" : "⬇ Stores CSV"}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void downloadCsv("products", {
+                  category: funnelType?.category ?? undefined,
+                  onlyOk: onlyEnough,
+                })
+              }
+              disabled={csvBusy !== null}
+              className="text-accent hover:underline disabled:opacity-50"
               title={`Download the WORK LIST: every qualifying store × its bestsellers${funnelType ? ` (only ${funnelType.label})` : ""} — empty Status column, already-imported flags and product URLs. First download can take ~1 min.`}
             >
-              ⬇ Work list CSV
-            </a>
+              {csvBusy === "products" ? "Downloading…" : "⬇ Work list CSV"}
+            </button>
           </div>
 
+          {csvMsg && <p className="text-[11.5px] text-red-400 mb-3">{csvMsg}</p>}
           {discoverMsg && <p className="text-[11.5px] text-text-dim mb-3">{discoverMsg}</p>}
           {nicheMsg && <p className="text-[11.5px] text-text-dim mb-3">{nicheMsg}</p>}
           {(discovering || discoverLive) && (
@@ -1742,13 +1770,15 @@ export function WhatToListWorkbench() {
               Open ↗
             </a>
             {scan && scan.ok && (
-              <a
-                href={api.wtlExportUrl("bestsellers", funnelMarket, { domain: scan.domain })}
-                className="text-[12px] px-3 h-9 inline-flex items-center rounded-[10px] border border-accent text-accent hover:bg-[var(--accent-soft)] transition"
+              <button
+                type="button"
+                onClick={() => void downloadCsv("bestsellers", { domain: scan.domain })}
+                disabled={csvBusy !== null}
+                className="text-[12px] px-3 h-9 inline-flex items-center rounded-[10px] border border-accent text-accent hover:bg-[var(--accent-soft)] transition disabled:opacity-50"
                 title="Download this store's full bestseller list as a CSV (position, title, type, price, already-imported, URL) — same format as the stores export"
               >
-                ⬇ Bestsellers CSV
-              </a>
+                {csvBusy === "bestsellers" ? "Downloading…" : "⬇ Bestsellers CSV"}
+              </button>
             )}
           </div>
 

@@ -45,7 +45,7 @@ let _dropletToken: { value: string; expiresAt: number } | null = null;
 // Friendly message shown when the droplet rejects the session token even after a
 // fresh re-mint — almost always a stale tab or a logged-out/expired session.
 const SESSION_EXPIRED_MESSAGE =
-  "Your session has expired or this page is out of date. Please refresh the page (Ctrl+Shift+R), log in again if needed, and try publishing once more.";
+  "Your session has expired or this page is out of date. Please refresh the page (Ctrl+Shift+R), log in again if needed, and try again.";
 
 // One mint at a time: a page that fires two authed calls at once (list +
 // listing on open) used to mint twice, serially, before either call left.
@@ -180,6 +180,58 @@ async function call<T>(
     throw new Error(serverErrorMessage(text) ?? `API ${path} → ${res.status}: ${text.slice(0, 200)}`);
   }
   return res.json() as Promise<T>;
+}
+
+/** Haal een bestands-route op MET het droplet-token en geef de bytes aan de
+ *  browser als download.
+ *
+ *  Een `<a download href=...>` kan geen header meesturen. Bij een gepoorte route
+ *  betekent dat niet alleen een 401, maar ook een NAVIGATIE weg van de pagina:
+ *  de hele werkbank (scan, filters, gekozen type) is dan weg. Daarom halen we
+ *  het bestand hier zelf op - zelfde token en zelfde 401-hermunt als `call()` -
+ *  en bieden we het aan als blob. Bij een fout gooien we, zodat de knop een
+ *  melding kan tonen en de pagina blijft staan. */
+async function downloadAuthed(path: string, fallbackName: string): Promise<void> {
+  const once = (token: string | null) =>
+    fetch(`${BACKEND_URL}${path}`, {
+      headers: token ? { "X-Droplet-Token": token } : undefined,
+      credentials: "include",
+    });
+
+  let res = await once(await getDropletToken());
+  if (res.status === 401) {
+    const fresh = await getDropletToken(true);
+    if (fresh) res = await once(fresh);
+  }
+  if (res.status === 401) throw new Error(SESSION_EXPIRED_MESSAGE);
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      serverErrorMessage(text) ?? `API ${path} \u2192 ${res.status}: ${text.slice(0, 200)}`
+    );
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filenameFromDisposition(res.headers.get("Content-Disposition")) || fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** De bestandsnaam die de server zelf al zet (markt + datum), zodat de download
+ *  net zo heet als voorheen. Schuine strepen eruit: een naam uit een header mag
+ *  nooit een pad worden. */
+function filenameFromDisposition(header: string | null): string | null {
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header || "");
+  const naam = m?.[1]?.trim();
+  if (!naam) return null;
+  try {
+    return decodeURIComponent(naam).replace(/[/\\]/g, "_");
+  } catch {
+    return naam.replace(/[/\\]/g, "_");
+  }
 }
 
 // ── Types matching server.py responses ──
@@ -1129,12 +1181,15 @@ export const api = {
         /** Same product is a bestseller at these OTHER scanned stores (multi-store heat signal). */
         also_at?: string[];
       }[];
-    }>(`/api/bestseller_scan?domain=${encodeURIComponent(domain)}${force ? "&force=1" : ""}`),
+    }>(`/api/bestseller_scan?domain=${encodeURIComponent(domain)}${force ? "&force=1" : ""}`, {
+      authed: true,
+    }),
 
   /** Competitor domains we've imported from before (publish history), most-used first. */
   knownCompetitors: () =>
     call<{ competitors: { domain: string; products: number; last_import: string }[] }>(
-      "/api/known_competitors"
+      "/api/known_competitors",
+      { authed: true },
     ),
 
   /** What-to-list funnel step 2: competitor stores with LOCAL SimilarWeb traffic
@@ -1188,7 +1243,7 @@ export const api = {
     }>("/api/pricing/apply", { method: "POST", body: { store, updates }, authed: true }),
 
   wtlStores: (store: "dk" | "fr" | "fi") =>
-    call<WtlStoresResponse>(`/api/wtl_stores?store=${store}`),
+    call<WtlStoresResponse>(`/api/wtl_stores?store=${store}`, { authed: true }),
 
   /** Kick a background SimilarWeb refresh over stale store domains (poll via metaJobStatus). */
   wtlStoresRefresh: (force = false) =>
@@ -1252,16 +1307,26 @@ export const api = {
       authed: true,
     }),
 
-  /** Direct-download URL for the funnel CSV exports (stores / work list / one store's bestsellers). */
-  wtlExportUrl: (
+  /** Download een van de funnel-CSV's (stores / werklijst / bestsellers van een
+   *  winkel).
+   *
+   *  Dit was een `href`. /api/wtl_export staat sinds 7 dec achter de poort en
+   *  een link kan geen token meesturen, dus gaat het bestand nu door
+   *  `downloadAuthed`: de pagina blijft staan en een fout wordt een melding in
+   *  plaats van een lege tab. Gooit bij een fout. */
+  downloadWtlExport: (
     what: "stores" | "products" | "bestsellers",
     store: "dk" | "fr" | "fi",
     opts?: { category?: string; onlyOk?: boolean; domain?: string }
   ) =>
-    `${BACKEND_URL}/api/wtl_export?what=${what}&store=${store}` +
-    (opts?.category ? `&category=${encodeURIComponent(opts.category)}` : "") +
-    (opts?.domain ? `&domain=${encodeURIComponent(opts.domain)}` : "") +
-    (opts?.onlyOk === false ? "&only_ok=0" : ""),
+    downloadAuthed(
+      "/api/wtl_export" +
+        `?what=${what}&store=${store}` +
+        (opts?.category ? `&category=${encodeURIComponent(opts.category)}` : "") +
+        (opts?.domain ? `&domain=${encodeURIComponent(opts.domain)}` : "") +
+        (opts?.onlyOk === false ? "&only_ok=0" : ""),
+      `wtl_${what}_${store}.csv`
+    ),
 
   /** Risers + new entrants on known competitors' bestseller pages vs ~a week ago
    *  (droplet-side weekly snapshots; skips products we already imported). Ranked
@@ -1291,7 +1356,7 @@ export const api = {
       category_context?: Record<string, { bucket: string | null; recent: number; live: number }>;
       checked: number;
       window_days: number;
-    }>(`/api/bestseller_movers?store=${store}`),
+    }>(`/api/bestseller_movers?store=${store}`, { authed: true }),
 
   reportBug: (params: {
     title: string;
@@ -1348,8 +1413,16 @@ export const api = {
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.store) qs.set("store", params.store);
     if (params?.product) qs.set("product", params.product);
-    const path = "/api/history" + (qs.toString() ? `?${qs.toString()}` : "");
-    return call<{ entries: HistoryEntry[]; total: number; error?: string }>(path);
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    // Het pad staat BEWUST in de call en niet in een `const path` erboven:
+    // test_de_ui_stuurt_een_token_naar_elke_gepoorte_route knipt dit bestand in
+    // stukken op `call<` en eist het pad-literal en `authed: true` in HETZELFDE
+    // stuk. Boven de call valt het literal in het vorige stuk en slaat dat
+    // vangnet deze route stil over — precies het soort stilte waar het voor is.
+    return call<{ entries: HistoryEntry[]; total: number; error?: string }>(
+      "/api/history" + q,
+      { authed: true },
+    );
   },
 
   publishCreateVariant: (params: {
