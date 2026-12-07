@@ -437,6 +437,16 @@ Routes: `/api/lighting/*`, all code in server.py. Rules that must stay true:
   (`_LIGHT_LAYOUTS`). That layout shows NO price until the deal is on in Kaching.
   So a lamp with a bundle that goes live at once keeps the normal page there, and
   a draft with the bundle layout is never put live by a second press.
+- **Every store has its own layout word** (NL `kaching-standaard`, DE
+  `standaard-kaching`, .com `bestseller-com`); each exists only in the live theme of
+  its own store. Shopify takes any word without a sound and shows its normal product
+  page. Until v1.332 every store got the Dutch one: AMBIENTIFY Svala stood on the
+  normal page in DE from 2 to 7 Dec 2026. Since v1.336 a `template_suffix` that a
+  request sends is never written (an older page's word only means "the bundle
+  page"), and after the write the layout the lamp HAS is looked up fresh in the
+  live (MAIN) theme of its store, also on a second press (`_light_layout_verify`).
+  Not there or could not look: said in that store's result (`layout_in_theme`
+  false / null + a warning), never changed by itself.
 - **A bundle page that cannot be read is never "no bundle".** `no_bundle` only
   when it was the whole product page of a Shopify shop; a cut-off deal, an app
   that loads later or a deal of another product = `app_unreadable`.

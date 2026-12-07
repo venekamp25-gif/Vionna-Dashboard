@@ -52,6 +52,8 @@ def shop(monkeypatch, tmp_path):
     s = type('S', (), {})()
     s.existing, s.products, s.images, s.metafields, s.collects, s.recipes, s.categories = {}, [], [], [], [], [], []
     s.layouts = {'kaching-standaard', 'standaard-kaching', 'bestseller-com'}
+    s.layouts_by_store = {}             # store -> the layouts of ITS live theme (default: s.layouts)
+    s.keeps_layout = True               # False: Shopify makes the lamp without the layout that was sent
     s.themes_status = 200
     s.recipe_error = ''
     s.create_status = {}
@@ -90,7 +92,7 @@ def shop(monkeypatch, tmp_path):
             s.existing[(st, p['handle'])] = {'id': pid, 'status': 'draft'}
             vals = (p.get('options') or [{}])[0].get('values') or ['Default Title']
             lamp = {'id': pid, 'handle': p['handle'], 'title': p['title'], 'status': 'draft', 'images': [],
-                    'template_suffix': p.get('template_suffix'),
+                    'template_suffix': p.get('template_suffix') if s.keeps_layout else None,
                     'variants': [{'id': pid * 10 + i, 'option1': v, 'price': p['variants'][0]['price']}
                                  for i, v in enumerate(vals)]}
             s.lamps[pid] = lamp
@@ -117,7 +119,8 @@ def shop(monkeypatch, tmp_path):
             if 'themes(' in q:
                 if s.themes_status != 200:
                     return _R(s.themes_status, {})
-                want = [f for f in v['f'] if f.split('product.')[1].rsplit('.', 1)[0] in s.layouts and f.endswith('.json')]
+                have = s.layouts_by_store.get(st, s.layouts)
+                want = [f for f in v['f'] if f.split('product.')[1].rsplit('.', 1)[0] in have and f.endswith('.json')]
                 return _R(200, {'data': {'themes': {'nodes': [{'files': {'nodes': [{'filename': f} for f in want]}}]}}})
             if 'metafieldsSet' in q:
                 if s.recipe_error:
