@@ -22906,7 +22906,16 @@ def _meta_get(node, params=None):
         return {'error': {'message': f'HTTP {r.status_code}: {(r.text or "")[:300]}'}}
 
 
+# Dicht sinds 7 dec 2026. Deze vijf leesroutes stonden open voor het hele
+# internet: /api/meta/check gaf ad-account-id en page-id prijs, en
+# /api/meta/campaign_insights zou spend en ROAS per campagne hebben getoond
+# aan iedereen met de URL. Dat viel niet op omdat de Meta-token op de droplet
+# al weken dood was ("session has been invalidated"), dus elke aanroep gaf een
+# fout in plaats van cijfers. De dode token was per ongeluk de enige
+# bescherming. Vandaar: eerst de poort, daarna de token vernieuwen.
+# De schrijfroutes hiernaast (create_draft, fix_links) stonden al dicht.
 @app.route('/api/meta/check')
+@require_droplet_token
 def meta_check():
     """Read-only: confirms the Meta .env config is present and that the token can reach
     the fashion ad account + the Vionna page. Never exposes secret values."""
@@ -22946,6 +22955,7 @@ def meta_check():
 
 
 @app.route('/api/meta/inspect')
+@require_droplet_token
 def meta_inspect():
     """Read-only: dump a campaign's structure (campaign + ad sets + ads + creatives) so we
     can mirror an existing campaign's settings. Never mutates anything."""
@@ -22978,6 +22988,7 @@ def meta_inspect():
 
 
 @app.route('/api/meta/campaigns')
+@require_droplet_token
 def meta_campaigns():
     """Read-only: list recent campaigns (id, name, status) for diagnostics + cleanup.
     Optional ?q= filters by name substring (case-insensitive)."""
@@ -22997,6 +23008,7 @@ def meta_campaigns():
 
 
 @app.route('/api/meta/campaign_insights')
+@require_droplet_token
 def meta_campaign_insights():
     """Read-only: lifetime spend + purchase-ROAS per campagne. Gebruikt door de
     winninghunter-research-sheet (ROAS-terugkoppeling via de Campagnes-tab):
@@ -23007,6 +23019,15 @@ def meta_campaign_insights():
     ids = [i.strip() for i in (request.args.get('ids') or '').split(',') if i.strip()]
     if not ids:
         j = _meta_get(f'{_meta_acct()}/campaigns', {'fields': 'id', 'limit': 50})
+        # ⚠️ Een storing is geen oordeel. Hieronder viel een foutantwoord van
+        # Graph stil om in een LEGE id-lijst, en dan gaf deze route HTTP 200 met
+        # {'insights': [], 'count': 0}. De aanroeper (de research-sheet) leest dat
+        # als "gemeten, geen campagnes" terwijl er niets gemeten is. Zo stond de
+        # ROAS-terugkoppeling weken op nul zonder dat iemand het zag, want
+        # /api/meta/campaigns gaf netjes 502 en deze gaf vrolijk 200.
+        if j.get('error'):
+            return jsonify({'error': str(j['error'].get('message') or j['error']),
+                            'meting': 'mislukt'}), 502
         ids = [c.get('id') for c in ((j or {}).get('data') or []) if c.get('id')]
     out = []
     for cid in ids[:50]:
@@ -23031,6 +23052,7 @@ def meta_campaign_insights():
 
 
 @app.route('/api/meta/storefront_test')
+@require_droplet_token
 def meta_storefront_test():
     """Read-only debug: show how _storefront_url resolves an admin product URL → storefront URL,
     including the raw Shopify lookup, so we can see why a link isn't converting."""
