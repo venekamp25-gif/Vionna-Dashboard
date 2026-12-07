@@ -28327,11 +28327,11 @@ _LIGHT_NUMWORD_RE = re.compile(r'\b(' + '|'.join(sorted(_LIGHT_NUMWORDS, key=len
 # hours', 'achtstündige', 'twenty-four hours' = 24, never 20 + 4), but not
 # one/een/ein/un/en: 'op een dag' is no claim. Not a power claim, so an unverified
 # duration is a question for the operator, never the correction retry. Durations
-# stay out of the generate prompt's spec list, only the source text and the title
-# verify one (never the brief: _light_claim_source), and on the source side a
-# duration in a sentence about the shop is no spec of the lamp
-# (_light_dur_shop_noise: '24 bis 48 Stunden versandfertig', '30 Tage
-# Geld-zurück-Garantie'). The second half came from the review of PR #103.
+# stay out of the generate prompt's spec list. Only the source text and the title
+# verify one, never the brief (_LightClaimSource), and in the source only a
+# duration given as a run time counts (_light_dur_is_run_time: 'Battery life: up
+# to 8 hours', not 'Wir versenden innerhalb von 24 Stunden'). Both came from the
+# review of PR #103.
 _LIGHT_DUR_WORDS = {
     'h': ('uur', 'uren', 'stunden', 'stunde', 'std', 'hours', 'hour', 'hrs', 'hr', 'heures', 'heure',
           'timmar', 'timmars', 'timme'),
@@ -28433,67 +28433,139 @@ def _light_dur_claims(m):
     return ['dur:' + _light_dur_value(a) + unit for a in amounts]
 
 
-def _light_dur_blank(text):
-    """The text without its durations."""
-    return _LIGHT_DUR_RE.sub(' ', str(text or ''))
-
-
-# A duration in a sentence about the SHOP is no spec of the lamp: delivery time,
-# return period, money-back days, warranty, a review ('seit 3 Monaten'), service
-# hours. Only for the source: our own copy is checked as it is. What is in the box
-# is no shop talk ('Lieferumfang', 'geleverd met', 'delivered with': a spec table
-# has it next to 'Lebensdauer: 20.000 Stunden'), and 'since' and its kin only
-# count before a number ('since it charges by USB').
-_LIGHT_SHOP_NOISE_RE = re.compile(
+# A duration in the COMPETITOR's text only counts when the text gives it as a run
+# time (PR #103 review, round 2). A list of shop words ('Versand', 'Garantie',
+# 'review') leaked in every language: 'Wir versenden innerhalb von 24 Stunden',
+# 'Try it risk-free for 30 days', 'After 3 months it still works perfectly!'. So
+# the rule goes the other way round: a word about the battery, charging, burning
+# or shining, how long it runs or lasts, the lifespan, a timer or the sun within
+# six words of the duration, in the same sentence or bullet, or light right after
+# it ('8 uur licht', '8 hours of light'). Six WORDS, not the sentence: body_html
+# arrives flattened, so a spec table is one long 'sentence'. 'licht', 'light' and
+# 'Leuchte' on their own are no such word: in a lighting shop's delivery sentence
+# they name the product ('Wir liefern deine Lichterkette in 2-3 Tagen'). Our own
+# copy is read as it is.
+_LIGHT_DUR_CONTEXT_RE = re.compile(
     r'\b(?:'
-    # NL
-    r'\w*verzend\w*|verzonden|verstu(?:ur|urd|urt|ren)\b|\w*levering(?!somvang)\w*|levertijd\w*|leverbaar|'
-    r'leverdatum|geleverd\b(?!\s+met)|\w*bezorg\w*|\w*retour\w*|terugstu\w*|terugbeta\w*|bedenktijd|'
-    r'geld\s+terug|proefperiode|klantenservice|bereikbaar|geleden|'
-    # DE
-    r'\w*versand\w*|\w*verschick\w*|\w*liefer(?!t\b|n\b|umfang)\w*|geliefert\b(?!\s+mit)|\w*zustell\w*|'
-    r'\w*rückgabe\w*|\w*rücksend\w*|\w*zurück(?:zu|ge)?(?:geb|send|schick)\w*|\w*widerruf\w*|'
-    r'\w*geld[-\s]zurück\w*|\w*kundenservice\w*|\w*kundendienst\w*|erreichbar|\w*bewertung\w*|'
-    r'\w*rezension\w*|risikofrei|'
-    # NL, DE, FR, SV: garantie / Herstellergarantie / garanti, not 'garantiert' (guaranteed)
-    r'\w*garanti(?!ert)\w*|'
-    # EN
-    r'ship\w*|(?<!\bscope\sof\s)deliver(?:y|ies)\b(?!\s+(?:includes?|contents?))|delivered\b(?!\s+with)|'
-    r'dispatch\w*|return\w*|refund\w*|money[-\s]back|guarantees?\b|warrant(?:y|ies)\b|customer\s+service|'
-    r'support\b|review\w*|ago\b|trial\w*|'
-    # FR
-    r'livraison\w*|livrée?s?\b(?!\s+avec)|livr(?:ons|ez)\b|exp[ée]di\w*|rembours\w*|'
-    r'service\s+client\w*|avis\b|essai\w*|'
-    # SV
-    r'leverans\w*|levereras\b(?!\s+med)|skickas\b(?!\s+med)|\w*frakt\w*|retur\w*|ångerrätt\w*|'
-    r'pengarna\s+tillbaka|kundtjänst\w*|recension\w*|öppet\s+köp|'
-    r'(?:since|seit|sinds|depuis|sedan)\s+(?:\S+\s+)?(?:\d|' + _LIGHT_DUR_NUMWORD + r'\b)'
+    # battery and charging
+    r'\w*(?:accu(?!eil|ra)|akku)\w*|\w*batter(?:y|ies|ij|ie|i)\w*|piles?\b|mah\b'
+    r'|(?:re)?charg\w*|\w*oplaad\w*|opla\w*|\w*geladen\b|(?:op|her|bij|snel)?laad\w*|lading\b'
+    r'|(?:auf|wieder|voll)?lad(?:e\w*|en|ung\w*)\b|\w*aufladbar\w*|\w*ladung\w*|\w*lädt\b'
+    r'|(?:upp|ful|åter)?ladd\w*|\w*(?:capaciteit|kapazität|capacity|capacité|kapacitet)\b'
+    # burning, shining, glowing, how bright
+    r'|brand(?:t|en|end|duur|tijd|uren)\b|brenn(?:t|en|dauer|zeit)\b|\w*leucht(?:et|dauer|zeit|kraft)\b'
+    r'|(?-i:(?:auf)?leuchten\b)|lichtdauer\b|schijn(?:t|en)\b|glow\w*|shin(?:e|es|ing)\b|illuminat\w*'
+    r'|éclair\w*|brill(?:e|ent|er|era)\b|lueur\w*|lys(?:er|a|te|tid)?\b|sken\b|brinntid\b'
+    r'|ljuseffekt\w*|lichteffe[ck]t\w*|light\s+effects?\b'
+    r'|brightness\b|helderheid\b|helligkeit\w*|luminosité\b|ljusstyrka\b'
+    r'|(?:laagste|hoogste|lowest|highest|niedrigsten?|höchsten?|lägsta|högsta)\s+(?:\w+\s+)?'
+    r'(?:stand|setting|level|mode|stufe|läge|läget)\b|niveau\s+le\s+plus\s+(?:bas|haut|faible|élevé|fort)\b'
+    # how long it runs or lasts, the lifespan
+    r'|\w*laufzeit\w*|betriebs(?:dauer|zeit)\b|nutzungsdauer\b|\w*lebensdauer\b|\w*levensduur\b'
+    r'|\w*(?:verlichtings|gebruiks)duur\b|beleuchtungsdauer\b|duur\b|dauer\b|duration\b|durée\b|varaktighet\b'
+    r'|run(?:s|ning)?\b|run\s?time\b|(?:working|work|operating|burn|burning|light|lighting|usage)\s+(?:time|duration)\b'
+    r'|last(?:s|ing)\b|(?<!\bthe\s)(?<!\bpast\s)last\b|life\s?(?:span|time)\b|(?:led|bulb|lamp)s?\s+life\b'
+    r'|stand-?by\b|mee(?:gaan|gaat)\b|ga(?:at|an)?\b(?=(?:\s+\S+){0,6}?\s+mee\b)|h(?:ä|ae)lt\b'
+    r'|autonomi\w*|dur(?:e|ent|era)\b|tien(?:t|nent|dra)\b'
+    r'|drifttid\b|livslängd\w*|räcker\b|håller\b'
+    # a timer or switching itself off, the sun
+    r'|timer\w*|minuterie\w*|zeitschalt\w*|(?:ab|aus)schalt\w*|uitschakel\w*|\w*éteint\w*'
+    r'|(?:shuts?|switch(?:es)?|turns?)\s+(?:itself\s+)?off\b'
+    r'|solar\w*|solaire\w*|sol(?:cell|energi|panel|ljus|laddning|driven)\w*|sun(?:light|shine|ny)?\b'
+    r'|zon(?:ne\w*|licht\w*)?\b|sonne\w*|soleil\b'
     r')', re.I)
-# The delivery verbs a lamp uses too ('bulbs that deliver a continuous glow for up
-# to 20 hours', 'levert tot 8 uur licht', 'liefert 8 Stunden Licht'): shop talk
-# only when the sentence names no light ('Wij leveren binnen 24 uur').
-_LIGHT_SHOP_VERB_RE = re.compile(
-    r'\b(?:levert|leveren|liefert|liefern|deliver|delivers|delivering|livre|livrent|levererar)\b', re.I)
-_LIGHT_DUR_LIGHT_WORD_RE = re.compile(
-    r'\b(?:lights?\b|lighting|glow\w*|illuminat\w*|brightness|lumens?\b|run\s?time|battery\s+life|licht\w*|'
-    r'leuchtet|leuchtdauer|leuchtzeit|leuchtkraft|\w*laufzeit|brand(?:t|duur|tijd)\b|lumière\w*|éclairage|'
-    r'autonomie|ljus\w*|belysning\w*)', re.I)
-# Where a sentence ends: . ! ? ; • | or a new line, never the dot of '1.5' or of 'ca.'
-_LIGHT_DUR_SENTENCE_END_RE = re.compile(
-    r'[!?;•|\r\n]|(?<!\bca)(?<!\bmax)(?<!\bmin)(?<!\binkl)(?<!\bincl)(?<!\bong)(?<!\benv)(?<!\bapprox)'
-    r'(?<!\bbzw)(?:(?<!\d)\.|\.(?!\d))', re.I)
+# ... or light right after it: '8 uur licht', '8 hours of light', '8 Stunden Licht',
+# '8 heures de lumière', '8 timmar ljus', '8 hours of soft light'
+_LIGHT_DUR_LIGHT_AFTER_RE = re.compile(
+    r"\s*(?:(?:of|de|aan|an)\s+|d['’]\s*)?(?:[^\W\d_]+\s+)?"
+    r'(?:licht|light|lighting|lumière|ljus|illumination|verlichting|beleuchtung|éclairage|belysning)\b', re.I)
+# Where a sentence or a bullet ends: . ! ? ; | and bullet signs (• ✔ ★, other
+# symbols, emoji), never the dot of '1.5', 'ca.', 'max.' or '8 Std.'. A new line is
+# no end: page text puts the label of a spec ('Battery life') on a line of its own.
+_LIGHT_DUR_BARRIER_RE = re.compile(
+    r'[!?;|' + chr(0xb7) + chr(0x2022) + chr(0x2023) + chr(0x25a0) + '-' + chr(0x27bf)
+    + chr(0x2b00) + '-' + chr(0x2bff) + chr(0x1f000) + '-' + chr(0x1faff) + ']'
+    r'|(?<!\bca)(?<!\bmax)(?<!\bmin)(?<!\binkl)(?<!\bincl)(?<!\bong)(?<!\benv)(?<!\bapprox)(?<!\bbzw)'
+    r'(?<!\bstd)(?<!\bmnd)(?<!\bhrs)(?<!\bnr)(?:(?<!\d)\.|\.(?!\d))', re.I)
+# A shop word BETWEEN the run-time word and the duration makes it the shop's: a
+# flattened list 'Akku 2000 mAh Versand in 24 Stunden', a Versand row after the
+# Leuchtdauer row. Only a veto, so the words a lamp uses too stay out ('delivers
+# up to 8 hours', 'garantit', 'offers', 'returns to its last brightness').
+_LIGHT_DUR_SHOP_RE = re.compile(
+    r'\b(?:'
+    # delivery
+    r'\w*(?:versand|verzend|verzond|bezorg|zustell|leverans|livraison|frakt)\w*|\w*levering(?!somvang)\w*'
+    r'|\w*liefer(?:ung|zeit|frist|datum)\w*|versend\w*|verschick\w*|verstu(?:ur|urd|urt|ren)\b'
+    r'|geliefert\b|geleverd\b|zugestellt\b|ship\w*|dispatch\w*|delivered\b|(?<!\bscope\sof\s)deliver(?:y|ies)\b'
+    r'|arriv\w*|envo[iy]\w*|exp[ée]di\w*|livr[ée]e?s?\b|skicka\w*|levereras\b'
+    r'|in\s+huis\b|bei\s+(?:dir|ihnen)\b|chez\s+vous\b|hos\s+dig\b'
+    # returns, exchange, trial, money back, warranty
+    r'|\w*(?:retour|rückgabe|rücksend|widerruf|umtausch|ruil|bytesrätt|ångerrätt|bedenktijd|proefperiode)\w*'
+    r'|return\w*|refund\w*|exchange\w*|terug\s*(?:te\s+)?(?:stur|beta|geld)\w*|send\s+(?:it\s+)?back\b'
+    r'|trial\w*|try\b|test(?:en|e|a|ez|ing)?\b|prob(?:eer|ier)\w*|uitprober\w*|essa[iy]\w*'
+    r'|risk[-\s]?free\b|risikofrei\w*|zonder\s+risico\b|ohne\s+risiko\b|sans\s+risque\b'
+    r'|money[-\s]back\b|geld[-\s](?:terug|zurück)\w*|rembours\w*|pengarna\s+tillbaka\b|öppet\s+köp\b'
+    r'|\w*garantie(?!r)\w*|guarantee\b|warrant(?:y|ies)\b|\w*gewährleistung\w*|garanti\b'
+    # service, reviews, how long someone has had it, offers, orders
+    r'|customer\s+(?:service|support)\b|support\s+team\b|service\s+client\w*'
+    r'|\w*(?:klantenservice|kundenservice|kundendienst|kundensupport|kundtjänst)\w*'
+    r'|bereikbaar\b|erreichbar\b|antwort\w*|repl(?:y|ies)\b|respon(?:d|ds)\b|reage(?:ren|ert)\b|répond\w*|svarar\b'
+    r'|\w*(?:review|bewertung|rezension|recensie|beoordeling|recension|omdöme|testimonial|kundenstimme|témoignage)\w*'
+    r'|avis\b|ervaring\w*|erfahrung\w*|verifi\w*|geverifieerd\b|vérifié\w*'
+    r'|since\b|seit\b|sinds\b|depuis\b|sedan\b|ago\b|geleden\b'
+    r'|sale\b|angebot\w*|aanbieding\w*|actie\b|erbjudande\w*|endet\b|eindigt\b|expir\w*|countdown\b'
+    r'|bestel\w*|bestell\w*|order\w*|command[eé]\w*|beställ\w*'
+    r')', re.I)
+# 'after 3 months', 'nach 2 Wochen', '3 weeks ago': how long someone has had it,
+# not how long it runs (not for hours: 'nach 3 Stunden voll geladen')
+_LIGHT_DUR_AFTER_RE = re.compile(r'\b(?:after|nach|na|après|efter|vor|il\s+y\s+a)\s+$', re.I)
+_LIGHT_DUR_AGO_RE = re.compile(r'\s*(?:ago|geleden|sedan)\b', re.I)
+_LIGHT_DUR_TOKEN_RE = re.compile(r'\S+')
 
 
-def _light_dur_shop_noise(t, start, end):
-    """True when the duration t[start:end] stands in a sentence (at most 80
-    characters on either side) about shipping, returns, warranty, reviews or service."""
-    a, b = max(0, start - 80), min(len(t), end + 80)
-    for m in _LIGHT_DUR_SENTENCE_END_RE.finditer(t, a, start):
-        a = m.end()
-    m = _LIGHT_DUR_SENTENCE_END_RE.search(t, end, b)
-    b = m.start() if m else b
-    return bool(_LIGHT_SHOP_NOISE_RE.search(t, a, b)
-                or (_LIGHT_SHOP_VERB_RE.search(t, a, b) and not _LIGHT_DUR_LIGHT_WORD_RE.search(t, a, b)))
+def _light_dur_word_before(t, a, i):
+    """(start, end) of the word before position i, not before a."""
+    while i > a and t[i - 1].isspace():
+        i -= 1
+    j = i
+    while j > a and not t[j - 1].isspace():
+        j -= 1
+    return j, i
+
+
+def _light_dur_is_run_time(t, m):
+    """Whether the duration m in the SOURCE text t is given as a run time: a
+    run-time word within six words of it in the same sentence or bullet, with no
+    shop word in between or right before it ('Delivery duration: 3-5 days'), or
+    light right after it."""
+    start, end = m.start(), m.end()
+    if _light_dur_unit(m.group('w') or m.group('h') or m.group('a')) != 'h' and (
+            _LIGHT_DUR_AFTER_RE.search(t, max(0, start - 16), start) or _LIGHT_DUR_AGO_RE.match(t, end)):
+        return False
+    light = _LIGHT_DUR_LIGHT_AFTER_RE.match(t, end)
+    if light and not _LIGHT_DUR_SHOP_RE.search(t, end, light.end()):
+        return True
+    # the sentence or bullet, at most 150 characters on either side ...
+    a, b = max(0, start - 150), min(len(t), end + 150)
+    for x in _LIGHT_DUR_BARRIER_RE.finditer(t, a, start):
+        a = x.end()
+    x = _LIGHT_DUR_BARRIER_RE.search(t, end, b)
+    b = x.start() if x else b
+    # ... and of that, six words on either side
+    before = [w.start() for w in _LIGHT_DUR_TOKEN_RE.finditer(t, a, start)]
+    if len(before) >= 6:
+        a = before[-6]
+    for n, w in enumerate(_LIGHT_DUR_TOKEN_RE.finditer(t, end, b), 1):
+        if n == 6:
+            b = w.end()
+            break
+    for c in _LIGHT_DUR_CONTEXT_RE.finditer(t, a, b):
+        gap = (c.end(), start) if c.end() <= start else (end, c.start()) if c.start() >= end else None
+        if gap and _LIGHT_DUR_SHOP_RE.search(t, *gap):
+            continue
+        if not _LIGHT_DUR_SHOP_RE.search(t, *_light_dur_word_before(t, a, c.start())):
+            return True
+    return False
 
 
 def _light_spec_claims(text, source=False):
@@ -28501,8 +28573,8 @@ def _light_spec_claims(text, source=False):
     Waarde EN eenheid zitten in de claim, zodat 'IP44' en 'IP65' verschillende
     claims zijn (v1 vergeleek soms alleen het bestaan van het woord).
     Ontkenning wordt een eigen claim ('not:dimbaar'), zodat "niet dimbaar" nooit
-    als "dimbaar" gelezen wordt. source=True: the competitor's text, whose
-    delivery times and warranty periods are no run times (_light_dur_shop_noise)."""
+    als "dimbaar" gelezen wordt. source=True: the competitor's text, where a
+    duration only counts when it is given as a run time (_light_dur_is_run_time)."""
     return set(_light_spec_where(text, source=source))
 
 
@@ -28538,7 +28610,7 @@ def _light_spec_where(text, source=False):
     # Durations: one match can hold several ('6-8 uur', 'timer 2/4/6 uur')
     for m in _LIGHT_DUR_RE.finditer(t_pos):
         try:
-            if source and _light_dur_shop_noise(t_pos, m.start(), m.end()):
+            if source and not _light_dur_is_run_time(t_pos, m):
                 continue
             for c in _light_dur_claims(m):
                 out.setdefault(c, _around(t_pos, m))
@@ -28551,9 +28623,14 @@ def _light_unverified_claims(generated_text, source_text):
     """Spec-claims in ONZE copy die de bron zelf nergens noemt. Zelfde principe als
     de stofregel voor fashion (2026-07-15), andere feiten. Een ontkenning in de
     bron ('niet dimbaar') maakt de positieve claim automatisch ongeverifieerd,
-    want 'dimbaar' zit dan niet in de bron-set."""
+    want 'dimbaar' zit dan niet in de bron-set. A run time in the source only
+    counts when the source gives it as one (_light_dur_is_run_time), and a claim
+    source from _light_claim_source brings its own run times: never the brief's."""
     ours = _light_spec_claims(generated_text)
-    theirs = _light_spec_claims(source_text, source=True)
+    if isinstance(source_text, _LightClaimSource):
+        theirs = {c for c in _light_spec_claims(source_text) if not c.startswith('dur:')} | source_text.durations
+    else:
+        theirs = _light_spec_claims(source_text, source=True)
     return sorted(c for c in (ours - theirs) if not c.startswith('not:'))
 
 
@@ -28583,6 +28660,32 @@ def _light_own_families(product_type='', brief=None, product_title='', source_te
     return fams
 
 
+class _LightClaimSource(str):
+    """A claim source: the string that every claim except a run time is checked
+    against (the same string as before PR #103), plus `durations`, the run times
+    that the source text and the title give themselves. A run time never comes
+    from the brief or the type words: they are the model's reading of the source
+    (PR #103 review: features 'batterij gaat tot 3 maanden mee' verified the copy).
+    Blanking them in the string instead let a negation in one feature reach the
+    power word in the next: 'Geen boren nodig' + '8 uur brandtijd' + 'Oplaadbaar
+    via USB-C' read as 'not:oplaadbaar' (review round 2)."""
+    durations = frozenset()
+
+
+def _light_source_durations(text):
+    """The run times a competitor's own text gives (_light_dur_is_run_time)."""
+    return {c for c in _light_spec_claims(text, source=True) if c.startswith('dur:')}
+
+
+def _light_title_durations(title):
+    """A run time in the product title counts ('Sensor light bar 8H'): a title
+    names the product. Unless the title talks shop as well ('24h Versand')."""
+    title = str(title or '')
+    if _LIGHT_DUR_SHOP_RE.search(title):
+        return _light_source_durations(title)
+    return {c for c in _light_spec_claims(title) if c.startswith('dur:')}
+
+
 def _light_claim_source(source_text, product_title='', product_type='', brief=None):
     """Everything a claim in OUR copy may lean on: the competitor's own words,
     plus the type words and the brief that were read from them. The prompt ORDERS
@@ -28590,8 +28693,7 @@ def _light_claim_source(source_text, product_title='', product_type='', brief=No
     socket claim. The brief's own power guess only counts when the source itself
     says something about power: a model guess must not verify a model claim.
     For the same reason a run time only counts from the source text and the
-    title: the durations in the brief and the type words are blanked (PR #103
-    review: features 'batterij gaat tot 3 maanden mee' verified the copy)."""
+    title (_LightClaimSource.durations), never from the brief or the type words."""
     brief = brief if isinstance(brief, dict) else {}
     types = brief.get('type') if isinstance(brief.get('type'), dict) else {}
     source_text, product_title = str(source_text or ''), str(product_title or '')
@@ -28600,12 +28702,14 @@ def _light_claim_source(source_text, product_title='', product_type='', brief=No
                     'battery': 'oplaadbaar', 'solar': 'solar'}.get(str(brief.get('power') or '').lower(), '')
                    if src_power else '')
     feats = brief.get('features') if isinstance(brief.get('features'), list) else []
-    read_from_it = ' '.join([str(product_type or ''), ' '.join(str(types.get(k) or '') for k in ('nl', 'de', 'com')),
-                             str(brief.get('what') or ''), ' '.join(str(f) for f in feats), brief_power])
-    out = ' '.join([source_text, product_title, _light_dur_blank(read_from_it)])
+    out = ' '.join([source_text, product_title, str(product_type or ''),
+                    ' '.join(str(types.get(k) or '') for k in ('nl', 'de', 'com')),
+                    str(brief.get('what') or ''), ' '.join(str(f) for f in feats), brief_power])
     # A lamp on its own battery or on the sun has no cable to the wall.
     if _light_spec_claims(out) & {'oplaadbaar', 'solar'}:
         out += ' draadloos'
+    out = _LightClaimSource(out)
+    out.durations = frozenset(_light_source_durations(source_text) | _light_title_durations(product_title))
     return out
 
 

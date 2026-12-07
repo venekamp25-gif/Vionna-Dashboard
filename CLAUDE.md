@@ -431,12 +431,20 @@ Routes: `/api/lighting/*`, all code in server.py. Rules that must stay true:
 - **A run time or charge time is a claim** (since v1.337), like watt and lumen:
   `dur:<n><h|d|w|mo>` ('tot 3 maanden', 'bis zu 8 Std.', 'fully charged in 3
   hours') must stand in the source TEXT or the product TITLE, else the operator
-  is asked. The brief and the type words never verify one: their durations are
-  blanked in `_light_claim_source` (they are the model's reading). On the source
-  side a duration in a sentence about the shop is ignored (`_light_dur_shop_noise`:
-  shipping, returns, money-back, warranty, reviews, customer service: '24 bis 48
-  Stunden versandfertig', '30 Tage Geld-zurück-Garantie'); our own copy is read
-  as it is. Every amount of a range or list counts ('6-8 uur', 'timer 2/4/6 uur');
+  is asked. The brief and the type words never verify one (they are the model's
+  reading): `_light_claim_source` returns the same string as before, so every
+  other claim still leans on the brief, and only its `.durations` (source text +
+  title, `_LightClaimSource`) verify a run time. Never blank the brief: a
+  negation then reaches the next feature ('Geen boren nodig' + 'Oplaadbaar' =
+  not:oplaadbaar). In the source a duration only counts as a run time
+  (`_light_dur_is_run_time`, an ALLOW-list; shop-word lists leaked in every
+  language): a battery, charge, burn/shine, run/last, lifespan, timer or sun word
+  within six WORDS in the same sentence or bullet (body_html arrives flattened,
+  so not the sentence), with no shop word between them or right before that
+  word; or light right after it ('8 uur licht', '8 hours of light'). Days, weeks
+  or months after 'after/nach/na' or before 'ago/geleden' never count. A title
+  counts as it is unless it talks shop ('24h Versand'). Our own copy is read as
+  it is. Every amount of a range or list counts ('6-8 uur', 'timer 2/4/6 uur');
   '8+ uur', '8H', '6-8u', 'achtstündige', 'twenty-four hours' (24) are read; a
   time of day ('om 22:30 uur', '18.00-23.00 uur'), minutes and years are no
   claims. Durations stay out of the generate prompt's spec list. (The Sora page

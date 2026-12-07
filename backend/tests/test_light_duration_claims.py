@@ -253,7 +253,7 @@ def test_a_shop_time_in_the_source_does_not_verify_a_run_time(ours, source, want
     # what is in the box is no shop talk (live TLS spec table, 7 Dec 2026)
     ('Gaat 20.000 uur mee.', 'Lebensdauer: 20.000 Stunden Abmessungen: Gewicht: 450 g Was ist im Lieferumfang'),
     ('Brandt tot 12 uur.', '(im Lieferumfang enthalten) Betriebsdauer: bis zu 12 Stunden mit einer vollen Batterie'),
-    # more than 80 characters away is another matter
+    # a shop word further back, not between the run-time word and the duration, is no veto
     ('Brandt tot 8 uur.', 'Kostenloser Versand, und dann noch eine sehr lange Beschreibung der Lampe ohne einen '
                           'einzigen Punkt, mit einem Akku für 8 Stunden'),
 ])
@@ -286,6 +286,8 @@ def test_the_brief_does_not_verify_a_run_time():
     brief = {'features': ['batterij gaat tot 3 maanden mee'], 'what': 'Lichtbalk die 8 uur brandt',
              'type': {'nl': 'Wandlamp 12 uur', 'de': '', 'com': ''}}
     source = server._light_claim_source(SORA_SOURCE, 'Sensor light bar', 'Wandlamp 6H', brief)
+    # the brief stays in the claim source for every other claim (review round 2)
+    assert 'batterij gaat tot 3 maanden mee' in source and 'Wandlamp 6H' in source
     for text, claim in (('De lamp gaat tot 3 maanden mee op een lading.', 'dur:3mo'),
                         ('Brandt 8 uur.', 'dur:8h'), ('Brandt 12 uur.', 'dur:12h'), ('Brandt 6 uur.', 'dur:6h')):
         assert server._light_claim_check(text, source, socket_product=False)['unverified'] == [claim]
