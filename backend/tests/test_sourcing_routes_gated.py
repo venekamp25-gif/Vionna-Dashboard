@@ -77,6 +77,43 @@ UITVOERBAAR = [
     '/api/blocked_sources',
 ]
 
+# De SCHRIJFroutes van dezelfde familie. Eigen lijst, want ze zijn POST-only:
+# een GET geeft 405 uit de URL-map en test dan niets. Wat ze konden, anoniem:
+#   refresh   startte een APIFY-run -> het enige gat dat direct GELD kostte
+#   add       schreef een domein in onze funnel
+#   niche     startte een scrape-golf van tot 300 winkels vanaf ONS IP
+#   classify  kostte geld EN kon het oordeel over een winkel herschrijven
+#   override  zette een handmatige goedkeuring die her-classificatie overleeft
+GEPOORT_POST = [
+    '/api/wtl_stores/refresh',
+    '/api/wtl_stores/add',
+    '/api/wtl_stores/niche',
+    '/api/wtl_stores/classify',
+    '/api/wtl_stores/override',
+]
+
+# De andere helft van die poorten. Deze twee zijn LEESroutes, maar ze geven het
+# resultaat van bovenstaande jobs terug: het hele job-record met `result`,
+# `summary`, `errors` en bij een discovery-job de live lijst gevonden winkels.
+# De job-id's zijn `job_1`, `job_2`, ... (_job_new), en /list gaf de 50 nieuwste
+# mét id cadeau. De schrijfroute dichtzetten en dit open laten is een halve fix.
+GEPOORT_JOB = [
+    '/api/catalog_job/status',
+    '/api/catalog_job/list',
+]
+
+# Veilig om met een geldig token ECHT uit te voeren: ze vallen op de validatie
+# van de body (of op een ontbrekende APIFY_TOKEN) voordat er iets gebeurt.
+# niche en classify staan er BEWUST niet bij: die starten een achtergrondthread
+# die honderden concurrentwinkels gaat bevragen, en dat hoort niet in een
+# testronde te gebeuren. Voor die twee is het bewijs de 401-kant (de poort loopt
+# voor de handler) plus de decorator-controle; het is dezelfde functie.
+UITVOERBAAR_POST = [
+    '/api/wtl_stores/refresh',
+    '/api/wtl_stores/add',
+    '/api/wtl_stores/override',
+]
+
 
 @pytest.fixture()
 def app(monkeypatch):
@@ -138,7 +175,7 @@ def _decorators_onder(bron, route):
     return None
 
 
-@pytest.mark.parametrize('route', GEPOORT)
+@pytest.mark.parametrize('route', GEPOORT + GEPOORT_POST + GEPOORT_JOB)
 def test_de_poort_staat_aangesloten_onder_de_route(route):
     """Vangnet tegen twee manieren om dit per ongeluk terug te draaien.
 
@@ -177,7 +214,7 @@ def test_de_frontend_stuurt_een_token_naar_deze_routes():
     stukken = [tekst[grens[k]:grens[k + 1]] for k in range(len(grens) - 1)]
 
     zonder = []
-    for pad in GEPOORT:
+    for pad in GEPOORT + GEPOORT_POST + GEPOORT_JOB:
         pat = re.compile(r'["`]' + re.escape(pad) + r'(?=["`?]|\$\{|\s*\+)')
         for s in stukken:
             if not pat.search(s):
@@ -263,3 +300,96 @@ def test_health_blijft_open_maar_geeft_geen_concurrentnamen(monkeypatch):
     kop = dict(EXTERN, **{'X-Droplet-Token': _token()})
     mijn = client.get('/api/health', headers=kop).get_json()
     assert mijn['proxy_hosts'] == ['dure-concurrent.example', 'nog-een.example']
+
+
+# ── de schrijfroutes (7 dec 2026) ─────────────────────────────────────────
+# Een POST die geld kost of een oordeel herschrijft, open voor iedereen met de
+# URL. Erger dan de leesroutes: een lezer kopieert onze research, een schrijver
+# verbrandt Apify-credits, start een scrape-golf vanaf ons IP of markeert een
+# winkel permanent als goedgekeurde bron.
+
+@pytest.mark.parametrize('route', GEPOORT_POST)
+@pytest.mark.parametrize('kop_extra,waarom', [
+    ({}, 'zonder token'),
+    ({'X-Droplet-Token': 'niet.een.token'}, 'met rommeltoken'),
+])
+def test_een_schrijfroute_weigert_zonder_geldig_token(app, route, kop_extra, waarom):
+    kop = dict(EXTERN, **kop_extra)
+    r = app.post(route, headers=kop, json={})
+    assert r.status_code == 401, f'{route} liet een POST door {waarom}'
+
+
+@pytest.mark.parametrize('route', GEPOORT_POST)
+def test_een_schrijfroute_weigert_een_verlopen_token(app, route):
+    kop = dict(EXTERN, **{'X-Droplet-Token': _token(ttl=-60)})
+    assert app.post(route, headers=kop, json={}).status_code == 401
+
+
+@pytest.mark.parametrize('route', GEPOORT_POST)
+def test_de_poort_loopt_voor_de_handler(app, route):
+    """Belangrijk voor niche en classify: de 401 moet komen VOORDAT de route een
+    achtergrondjob start. Daarom sturen we een body mee die de handler zou
+    accepteren -- krijgen we dan nog 401, dan is de handler nooit gelopen.
+    """
+    body = {'domain': 'voorbeeld-concurrent.example', 'max': 1, 'force': True,
+            'override': 'ali-verified'}
+    assert app.post(route, headers=EXTERN, json=body).status_code == 401
+
+
+@pytest.mark.parametrize('route', UITVOERBAAR_POST)
+def test_met_geldig_token_geen_401_op_de_schrijfroutes(app, route):
+    """Tegenproef. Een lege body geeft hier 400 (of 409 bij een bezette lock) --
+    alles behalve 401, want dat zou betekenen dat de poort ook ons buitensluit.
+    """
+    kop = dict(EXTERN, **{'X-Droplet-Token': _token()})
+    assert app.post(route, headers=kop, json={}).status_code != 401
+
+
+@pytest.mark.parametrize('route', GEPOORT_JOB)
+def test_de_job_poll_routes_zijn_ook_dicht(app, route):
+    """Zonder deze twee was het halve werk: de job-id's zijn `job_1`, `job_2`,
+    ... en /api/catalog_job/list gaf de 50 nieuwste jobs mét id en samenvatting.
+    Je kon dus de uitkomst van een gepoorte job alsnog uitlezen.
+    """
+    assert app.get(route + '?id=job_1', headers=EXTERN).status_code == 401
+    kop = dict(EXTERN, **{'X-Droplet-Token': _token()})
+    assert app.get(route + '?id=job_1', headers=kop).status_code != 401
+
+
+def test_de_job_ids_zijn_oplopend_en_dus_te_raden():
+    """Waarom die poort nodig is, vastgelegd. Zou _job_new ooit een random id
+    gaan maken, dan is deze test het signaal dat de reden is veranderd -- niet
+    dat de poort weg mag.
+    """
+    bron = pathlib.Path(server.__file__).read_text(encoding='utf-8')
+    i = bron.find('def _job_new(')
+    assert i != -1
+    blok = bron[i:i + 400]
+    assert "_JOB_COUNTER[0] += 1" in blok and "f'job_{_JOB_COUNTER[0]}'" in blok, (
+        'de job-id is veranderd; herlees waarom catalog_job/status gepoort is')
+
+
+def test_elke_schrijfroute_van_de_store_finder_staat_in_de_lijst():
+    """Vangnet tegen een NIEUWE open schrijfroute in deze familie.
+
+    Dit is het gat dat zich twee keer opende: iemand voegt een
+    /api/wtl_stores/<iets> POST toe en de poort wordt vergeten. De test leest
+    server.py en eist dat elke wtl_stores-schrijfroute ofwel gepoort is, ofwel
+    hierboven in GEPOORT_POST staat (en dus getest wordt).
+    """
+    bron = pathlib.Path(server.__file__).read_text(encoding='utf-8')
+    regels = bron.splitlines()
+    ongepoort = []
+    for i, regel in enumerate(regels):
+        m = re.match(r"@app\.route\('(/api/wtl_stores/[^']+)'(.*)", regel.strip())
+        if not m or 'POST' not in m.group(2):
+            continue
+        decs, j = [], i + 1
+        while j < len(regels) and regels[j].strip().startswith('@'):
+            decs.append(regels[j].strip())
+            j += 1
+        if not any('require_' in d for d in decs):
+            ongepoort.append(m.group(1))
+    assert not ongepoort, (
+        'nieuwe schrijfroute(s) in de store-finder zonder poort: '
+        + ', '.join(ongepoort))

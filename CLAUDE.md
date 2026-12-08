@@ -828,8 +828,31 @@ the same product). The same applies to the rest of that family: `/api/history`,
 `/api/deletion_log`, `/api/known_competitors`, `/api/known_sources`,
 `/api/blocked_sources`, `/api/wtl_stores`, `/api/wtl_export` and
 `/api/bestseller_movers`. All nine answered 200 to anyone with the URL until
-7 Dec 2026. The list is pinned in `backend/tests/test_sourcing_routes_gated.py`
-(`GEPOORT`) — add a route there if it returns the same kind of data.
+7 Dec 2026.
+
+Gated in the same round, and for sharper reasons — these are **writes** that
+anyone with the URL could fire: `/api/wtl_stores/refresh` (starts an Apify run,
+so it cost real money), `/api/wtl_stores/add`, `/api/wtl_stores/niche` (a
+scrape burst over up to 300 shops from OUR ip), `/api/wtl_stores/classify`
+(costs money *and* can rewrite a shop's dropship verdict) and
+`/api/wtl_stores/override` (sets the manual approval that survives
+re-classification). Plus the other half of those gates:
+`/api/catalog_job/status` and `/api/catalog_job/list` — the job ids are `job_1`,
+`job_2`, … and `/list` handed over the newest 50 with their summaries, so the
+*result* of a gated job stayed readable.
+
+Three lists pin this down in `backend/tests/test_sourcing_routes_gated.py`:
+`GEPOORT` (reads), `GEPOORT_POST` (writes) and `GEPOORT_JOB`. Add a route to the
+right one if it touches the same data. A new `/api/wtl_stores/<x>` POST without
+a gate fails `test_elke_schrijfroute_van_de_store_finder_staat_in_de_lijst` on
+its own — that is the net for the next time this is forgotten. The browser side
+has its own net in `frontend/tests/sourcingGate.test.ts`.
+
+When you gate a route here, look for two things before you call it done: an
+HTTP **self-call** from another route (`/api/wtl_export` calls `/api/wtl_stores`
+— without `_self_headers()` its CSV goes silently empty, not red), and any
+**`<a href>`** pointing at it (a link cannot send a header, so you get a 401
+*and* a navigation away from the page).
 
 Deliberately **not** done: handing the routine a session token. It reads
 untrusted input — scraped competitor HTML and bug reports typed by others — so a

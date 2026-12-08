@@ -31,6 +31,17 @@ import type { TypeCheck } from "./typeCheck";
 const BACKEND_URL =
   process.env.NEXT_PUBLIC_BACKEND_URL?.replace(/\/+$/, "") || "http://localhost:5000";
 
+/** Is deze fout "je sessie is weg" en niet "het netwerk hikte even"?
+ *
+ *  Een poll-lus moet dat verschil weten. Bij een blip is doorpollen juist goed:
+ *  de job loopt server-side door en komt terug. Bij een verlopen sessie is
+ *  doorpollen zinloos en vooral STIL — de publiceer-lus zou 25 minuten blijven
+ *  draaien op een deur die dicht blijft. `call()` gooit in dat geval exact
+ *  SESSION_EXPIRED_MESSAGE, en alleen nadat een verse hermunt óók niet hielp. */
+export function isSessionExpired(e: unknown): boolean {
+  return e instanceof Error && e.message === SESSION_EXPIRED_MESSAGE;
+}
+
 /** OAuth start URL for connecting / re-authorising a store's Shopify token (#8). */
 export function backendAuthUrl(store: string): string {
   return `${BACKEND_URL}/auth/${store}`;
@@ -1250,6 +1261,7 @@ export const api = {
     call<{ job_id?: string; status?: string; error?: string }>("/api/wtl_stores/refresh", {
       method: "POST",
       body: { force },
+      authed: true,
     }),
 
   /** Add a competitor store (domain or URL) to the funnel's store list. The
@@ -1258,7 +1270,7 @@ export const api = {
   wtlStoreAdd: (domain: string) =>
     call<{ ok?: boolean; domain?: string; error?: string; niche?: WtlNiche | null; warning?: string | null }>(
       "/api/wtl_stores/add",
-      { method: "POST", body: { domain } }
+      { method: "POST", body: { domain }, authed: true }
     ),
 
   /** Kick the niche-check job (womenswear or not) for stores without a fresh verdict. */
@@ -1266,6 +1278,7 @@ export const api = {
     call<{ job_id?: string; status?: string; error?: string }>("/api/wtl_stores/niche", {
       method: "POST",
       body: { max },
+      authed: true,
     }),
 
   /** Mark a store: 'skip' (not for us), 'later' (snooze `days`, default 14), or
@@ -1290,6 +1303,7 @@ export const api = {
     call<{ ok?: boolean; override?: string | null; error?: string }>("/api/wtl_stores/override", {
       method: "POST",
       body: { domain, override },
+      authed: true,
     }),
 
   /** Kick the dropship-check job (shipping policy + brand signals) for unchecked stores. */
@@ -1297,6 +1311,7 @@ export const api = {
     call<{ job_id?: string; status?: string; error?: string }>("/api/wtl_stores/classify", {
       method: "POST",
       body: { max },
+      authed: true,
     }),
 
   /** Kick a background Google-discovery run (hunt unknown local fashion stores). */
@@ -1484,15 +1499,21 @@ export const api = {
       authed: true,
     }),
 
-  /** Poll a running maintenance job for progress. */
+  /** Poll a running maintenance job for progress.
+   *  authed: gepoort sinds 7 dec 2026. Het job-record is het resultaat van
+   *  de jobs hierboven (gevonden winkels, samenvattingen) en de id's zijn
+   *  `job_1`, `job_2`, ... — dus zonder poort las je de uitkomst alsnog. */
   catalogJobStatus: (id: string) =>
-    call<CatalogJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`),
+    call<CatalogJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`, {
+      authed: true,
+    }),
 
   /** All maintenance jobs (newest first), optionally for one store — lets the UI
    *  re-discover running jobs after the modal closes or the page reloads. */
   catalogJobList: (store?: "dk" | "fr" | "fi") =>
     call<{ jobs: CatalogJob[]; error?: string }>(
-      `/api/catalog_job/list${store ? `?store=${store}` : ""}`
+      `/api/catalog_job/list${store ? `?store=${store}` : ""}`,
+      { authed: true },
     ),
 
   /** Read-only: confirm Meta config + that the token reaches the ad account + page.
@@ -1553,7 +1574,9 @@ export const api = {
 
   /** Poll a Meta-draft background job (reuses the catalog-job status route). */
   metaJobStatus: (id: string) =>
-    call<MetaDraftJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`),
+    call<MetaDraftJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`, {
+      authed: true,
+    }),
 
   /** Read-only: recent Meta campaigns (id/name/status) — for the link-repair picker.
    *  authed: gated since 7 Dec 2026 (campaign names and statuses were public). */

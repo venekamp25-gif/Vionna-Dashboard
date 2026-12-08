@@ -40,8 +40,10 @@ test("non-fashion stores are hidden only when PROVEN, never when unchecked", () 
 });
 
 test("job pollers give up on a job the server no longer knows, and a stale stores load never overwrites a newer one", () => {
-  // discover, niche and classify each stop after 5 consecutive misses
-  assert.equal((wb.match(/Lost contact with the job/g) ?? []).length, 3);
+  // discover, niche, classify and (since 7 Dec 2026) the traffic refresh each
+  // stop after 5 consecutive misses. Traffic was the one without a counter: it
+  // polled 120 x 2.5 s in silence and then just reloaded the list.
+  assert.equal((wb.match(/Lost contact with the job/g) ?? []).length, 4);
   assert.match(wb, /const seq = \+\+loadSeq\.current/);
   assert.match(wb, /if \(seq !== loadSeq\.current\) return;/);
 });

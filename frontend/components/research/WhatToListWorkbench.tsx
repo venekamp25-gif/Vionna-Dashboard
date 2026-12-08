@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, DiscoverLive, WtlStore, WtlStoresResponse } from "@/lib/api";
+import { api, DiscoverLive, isSessionExpired, WtlStore, WtlStoresResponse } from "@/lib/api";
 import { StoreKey, STORE_CONFIG, STORE_KEYS } from "@/lib/store";
 import { Button } from "@/components/ui/Button";
 
@@ -164,6 +164,9 @@ export function WhatToListWorkbench() {
   // een <a href>. Daarom hebben ze hier een eigen bezig/fout-staat nodig: een
   // mislukte download is nu een melding op de pagina, geen lege tab.
   const [csvBusy, setCsvBusy] = useState<"stores" | "products" | "bestsellers" | null>(null);
+  // De traffic-refresh had geen eigen melding; zie refreshTraffic.
+  const [trafficMsg, setTrafficMsg] = useState<string | null>(null);
+
   const [csvMsg, setCsvMsg] = useState<string | null>(null);
 
   const downloadCsv = async (
@@ -337,19 +340,46 @@ export function WhatToListWorkbench() {
     }
   };
 
+  /** Eén poll-ronde op een achtergrondjob.
+   *
+   *  null = even geen contact (blip, of de server is herstart) — de lussen
+   *  hieronder tellen die missers en melden het na vijf. Een VERLOPEN SESSIE
+   *  gooit wel door: dan heeft wachten geen zin en moet je het zien, want
+   *  /api/catalog_job/status is sinds 7 dec gepoort. Zonder dit onderscheid
+   *  bleef de traffic-lus vijf minuten stil draaien op een 401. */
+  const pollJob = (id: string) =>
+    api.metaJobStatus(id).catch((e: unknown) => {
+      if (isSessionExpired(e)) throw e;
+      return null;
+    });
+
   const refreshTraffic = async () => {
     setTrafficRefreshing(true);
+    setTrafficMsg(null);
     try {
       const start = await api.wtlStoresRefresh();
       if (!start.job_id) throw new Error(start.error || "could not start");
+      // Deze lus was de enige zonder missers-teller: hij draaide 120 x 2,5 s =
+      // vijf minuten stil door en laadde daarna gewoon de lijst opnieuw. Met de
+      // poort op de job-status (7 dec) zou een dode sessie precies dat worden:
+      // vijf minuten spinner en geen woord. Nu vijf missers en een melding.
+      let misses = 0;
       for (let i = 0; i < 120; i++) {
         await new Promise((r) => setTimeout(r, 2500));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
-        if (j && j.status !== "running") break;
+        const j = await pollJob(start.job_id);
+        if (!j) {
+          if (++misses >= 5) {
+            setTrafficMsg("\u26a0 Lost contact with the job (server restarted?) — press Refresh traffic again");
+            return;
+          }
+          continue;
+        }
+        misses = 0;
+        if (j.status !== "running") break;
       }
       await loadStores(storeMarkets);
-    } catch {
-      /* stores list simply stays as-is */
+    } catch (e) {
+      setTrafficMsg(`\u2715 ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setTrafficRefreshing(false);
     }
@@ -370,7 +400,7 @@ export function WhatToListWorkbench() {
       let misses = 0;
       for (let i = 0; i < 400; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
+        const j = await pollJob(start.job_id);
         if (!j) {
           if (++misses >= 5) {
             setClassifyMsg("⚠ Lost contact with the job (server restarted?) — press Verify again");
@@ -429,7 +459,7 @@ export function WhatToListWorkbench() {
       let misses = 0;
       for (let i = 0; i < 960; i++) {
         await new Promise((r) => setTimeout(r, 2500));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
+        const j = await pollJob(start.job_id);
         if (!j) {
           // A blip is fine; a job the server no longer knows (restart) is not —
           // don't sit on "Discovering…" for 40 minutes.
@@ -486,7 +516,7 @@ export function WhatToListWorkbench() {
       let misses = 0;
       for (let i = 0; i < 240; i++) {
         await new Promise((r) => setTimeout(r, 2500));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
+        const j = await pollJob(start.job_id);
         if (!j) {
           if (++misses >= 5) {
             setNicheMsg("⚠ Lost contact with the job (server restarted?) — press Check niche again");
@@ -1211,6 +1241,7 @@ export function WhatToListWorkbench() {
             </button>
           </div>
 
+          {trafficMsg && <p className="text-[11.5px] text-red-400 mb-3">{trafficMsg}</p>}
           {csvMsg && <p className="text-[11.5px] text-red-400 mb-3">{csvMsg}</p>}
           {discoverMsg && <p className="text-[11.5px] text-text-dim mb-3">{discoverMsg}</p>}
           {nicheMsg && <p className="text-[11.5px] text-text-dim mb-3">{nicheMsg}</p>}

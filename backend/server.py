@@ -9794,7 +9794,13 @@ def catalog_job_start():
     return jsonify({'job_id': jid, 'status': 'running'})
 
 
+# GEPOORT 7 dec 2026: dit is de ANDERE HELFT van de poorten hierboven.
+# De job-id's zijn `job_1`, `job_2`, ... (zie _job_new) — te raden in een
+# paar seconden. Het antwoord is het hele job-record: result, summary,
+# errors en bij een discovery-job de live lijst met gevonden winkels.
+# De schrijfroute dichtzetten en de uitkomst open laten is een halve fix.
 @app.route('/api/catalog_job/status')
+@require_droplet_token
 def catalog_job_status():
     jid = request.args.get('id', '')
     with _JOBS_LOCK:
@@ -9804,7 +9810,10 @@ def catalog_job_status():
         return jsonify(dict(j))
 
 
+# GEPOORT 7 dec 2026: geeft de 50 nieuwste jobs mét id en samenvatting.
+# Dit maakte het raden hierboven zelfs onnodig: je kreeg de id's cadeau.
 @app.route('/api/catalog_job/list')
+@require_droplet_token
 def catalog_job_list():
     """All jobs (optionally filtered by store), newest first — lets the UI
     re-discover running jobs after the modal is closed or the page reloaded."""
@@ -18126,7 +18135,12 @@ def api_wtl_stores():
                     'apify_configured': bool(os.getenv('APIFY_TOKEN', '').strip())})
 
 
+# GEPOORT 7 dec 2026: deze POST start een APIFY-RUN. Hij stond open voor
+# het hele internet, dus iedereen met de URL kon onze Apify-credits
+# opstoken door hem in een lus aan te roepen. Van alle gaten in deze
+# familie was dit de enige die direct GELD kostte.
 @app.route('/api/wtl_stores/refresh', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_refresh():
     """Kick a background traffic refresh (one Apify run over stale domains).
     Returns a job id pollable via /api/catalog_job/status."""
@@ -18150,7 +18164,11 @@ def api_wtl_stores_refresh():
     return jsonify({'job_id': jid, 'status': 'running'})
 
 
+# GEPOORT 7 dec 2026: schrijft een domein in onze funnel. Open betekende:
+# iedereen kon winkels in onze bronnenlijst zetten (en er wordt meteen
+# een niche-check op gedaan, dus ook een uitgaande call per keer).
 @app.route('/api/wtl_stores/add', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_add():
     """Add a competitor store (bare domain or URL) to the funnel's store list."""
     raw = str((request.get_json(silent=True) or {}).get('domain') or '').strip().lower()
@@ -18207,7 +18225,12 @@ def _add_niche_allowed(domain):
 _WTL_NICHE_JOB_LOCK = threading.Lock()
 
 
+# GEPOORT 7 dec 2026: start een achtergrondjob die tot 300 winkels
+# bevraagt, 8 parallel. Open betekende dat een vreemde een scrape-golf
+# vanaf ONS IP kon starten — en dat is precies hoe je geblokkeerd raakt
+# en daarna de betaalde proxy nodig hebt.
 @app.route('/api/wtl_stores/niche', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_niche():
     """Background job: niche-check (womenswear or not) every store in the pool
     without a fresh verdict. Body: {max?} (default 150, cap 300). One
@@ -18643,7 +18666,12 @@ def _wtl_classify_missing(domains, jid=None, cap=10, force=False):
         _WTL_VERDICT_LOCK.release()
 
 
+# GEPOORT 7 dec 2026: de dropship-check. Twee redenen. Hij kost geld
+# (uitgaande fetches + merkanalyse), en met een expliciete domeinlijst
+# zet hij force=True — dus een vreemde kon het OORDEEL over een winkel
+# laten herschrijven. Een poort hoort hier niet alleen om de kosten.
 @app.route('/api/wtl_stores/classify', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_classify():
     """Background job: run the dropship-check (shipping policy + brand signals) for
     stores that don't have a fresh verdict yet. Body: {domains?: [...], max?: n}."""
@@ -18698,7 +18726,12 @@ def api_wtl_stores_classify():
     return jsonify({'job_id': jid, 'status': 'running'})
 
 
+# GEPOORT 7 dec 2026: zet het handmatige oordeel ('ali-verified') dat
+# automatische her-classificatie OVERLEEFT. Open betekende: iedereen kon
+# elke winkel permanent als goedgekeurde bron markeren. Van alle vijf
+# schrijfroutes is dit de taaiste: zo'n vlag gaat er niet vanzelf af.
 @app.route('/api/wtl_stores/override', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_override():
     """Manual sourcing judgement per store: {'domain', 'override': 'ali-verified'|null}.
     'ali-verified' = the employee FOUND the store's products on AliExpress, so it's a
