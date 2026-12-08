@@ -119,6 +119,45 @@ test("the publish poller stops on an expired session instead of 25 minutes of Wo
   assert.match(publishStep, /continue; \/\/ transient network blip/);
 });
 
+test("waitForJob does not read a closed door as a finished job", () => {
+  // Dit was de ergste van de ronde: `catch { j = null }` met de noot
+  // "404 -> treat as finished". Met de poort op /api/catalog_job/status is een
+  // dode sessie ook een fout, en dan meldde de onderhoudsmodal na nul seconden
+  // "gereed" terwijl de job nog liep. Een valse 200, stiller dan de vorige.
+  const jobs = readFileSync(join(root, "lib", "catalogJobs.ts"), "utf8");
+  assert.match(jobs, /new Promise\(\(resolve, reject\) =>/);
+  assert.match(jobs, /if \(isSessionExpired\(e\)\) \{\s*\n\s*reject\(e\);/);
+  // en een 404 blijft wél "klaar": de job is dan echt weg
+  assert.match(jobs, /j = null; \/\/ 404/);
+});
+
+test("the job badge stops polling a closed door instead of forever", () => {
+  // anyRunning() blijft true op een bevroren momentopname, dus zonder deze vlag
+  // pollde de module elke 2,5 s eindeloos door tegen een 401.
+  const jobs = readFileSync(join(root, "lib", "catalogJobs.ts"), "utf8");
+  assert.match(jobs, /let sessionDead = false;/);
+  assert.match(jobs, /if \(isSessionExpired\(e\)\) sessionDead = true;/);
+  assert.match(jobs, /anyRunning\(\) && !sessionDead \? setTimeout/);
+  // en na opnieuw inloggen mag hij weer aan
+  assert.match(jobs, /function kick\(\) \{[\s\S]{0,260}sessionDead = false;/);
+});
+
+test("a failed AliExpress-override says so instead of doing nothing visible", () => {
+  // Was `.catch(() => {})`: de chip veranderde niet en niemand wist waarom.
+  // Scope op de override-aanroep zelf: de ÉNE andere stille catch in dit
+  // bestand is `wtlStoreOpened` — een "bekeken"-stempel dat met opzet
+  // fire-and-forget is en de scan niet mag blokkeren.
+  const ov = wb.slice(wb.indexOf("wtlStoreOverride(s.domain, next)"));
+  assert.ok(ov.length > 0, "de override-aanroep is verdwenen");
+  assert.match(ov.slice(0, 400), /\.catch\(\(err: unknown\) =>/);
+  assert.doesNotMatch(ov.slice(0, 400), /\.catch\(\(\) => \{\}\)/);
+  assert.equal(
+    (wb.match(/\.catch\(\(\) => \{\}\)/g) ?? []).length,
+    1,
+    "er is een stille catch bijgekomen; alleen wtlStoreOpened mag dat"
+  );
+});
+
 test("the traffic refresh has its own message instead of a silent reload", () => {
   assert.match(wb, /const \[trafficMsg, setTrafficMsg\] = useState<string \| null>\(null\)/);
   assert.match(wb, /\{trafficMsg && <p/);

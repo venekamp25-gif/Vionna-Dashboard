@@ -1080,8 +1080,14 @@ def _caller_has_droplet_token():
     de route het veld kan weglaten in plaats van de deur te sluiten.
     Zonder secret op de machine: alleen lokale dev telt als ingelogd, nooit een
     externe beller - zelfde fail-closed keuze als de poort zelf."""
+    try:
+        kop = request.headers.get('X-Droplet-Token', '')
+    except Exception:
+        # Geen request-context (achtergrondthread). False is hier de veilige
+        # kant: liever een veld weglaten dan het per ongeluk meesturen.
+        return False
     if DROPLET_TOKEN_SECRET:
-        return _verify_droplet_token(request.headers.get('X-Droplet-Token', ''))
+        return _verify_droplet_token(kop)
     return os.getenv('DEV_LOCAL') == '1'
 
 
@@ -1335,11 +1341,16 @@ def health():
         # empty list means everything is going out over the free direct route.
         'scraper_proxy': bool(_scraper_proxies('https://example.com/products/x.json')),
         'scraper_proxy_failing': _proxy_health_snapshot()['proxy_failing'],
-        # De NAMEN alleen voor een ingelogde beller: dit is een lijst van winkels
-        # die wij scrapen (en die ons weigerden). Het AANTAL mag open blijven --
-        # daar lees je de gezondheid aan af zonder de kaart weg te geven.
-        'proxy_hosts': (_proxy_health_snapshot()['proxy_hosts']
-                        if _caller_has_droplet_token() else []),
+        # Of de sessiepoort op DEZE machine kan werken. Een boolean, nooit de
+        # waarde. Zonder dit veld is "het geheim staat niet op de droplet"
+        # (503 op elke gepoorte route) van buiten niet te onderscheiden van
+        # "mijn sessie is verlopen" (401) -- en sinds 7 dec 2026 zitten er 16
+        # routes achter die poort in plaats van alleen de mutaties. Een
+        # health-check die juist dat niet kan melden mist waar hij voor is.
+        'droplet_gate': bool(DROPLET_TOKEN_SECRET),
+        # De redactie van de NAMEN zit in _proxy_health_snapshot() zelf, zodat
+        # elke route die hem uitsplat hem meekrijgt. Zie daar.
+        'proxy_hosts': _proxy_health_snapshot()['proxy_hosts'],
         'proxy_hosts_count': _proxy_health_snapshot()['proxy_hosts_count'],
         'proxy_requests': _proxy_health_snapshot()['proxy_requests'],
     })
@@ -2119,7 +2130,18 @@ def _proxy_health_snapshot():
             'proxy_last_reason': (h['last_reason']
                                   if h['last_reason'] in _PROXY_HINTS_SAFE else None),
             # Proxy = laatste redmiddel: alleen deze hosts weigerden ons direct.
-            'proxy_hosts': hosts,
+            #
+            # DE NAMEN ALLEEN VOOR EEN INGELOGDE BELLER. Dit is een lijst
+            # concurrentwinkels die wij scrapen, dus dezelfde sourcing-kaart die
+            # 7 dec 2026 achter de poort ging. De redactie staat HIER en niet bij
+            # de routes, omdat deze snapshot door drie routes wordt uitgesplat
+            # (/api/health, /api/scraper_proxy_status en
+            # /api/selftest?what=scraper_proxy) en de eerste versie van die fix
+            # er twee van vergat. Eén plek die de regel kent is er één die een
+            # vierde deur ook meteen dekt.
+            # Het AANTAL blijft open: daar lees je de gezondheid aan af zonder
+            # de kaart weg te geven.
+            'proxy_hosts': hosts if _caller_has_droplet_token() else [],
             'proxy_hosts_count': len(hosts)}
 
 

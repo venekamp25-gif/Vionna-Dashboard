@@ -90,6 +90,11 @@ GEPOORT_POST = [
     '/api/wtl_stores/niche',
     '/api/wtl_stores/classify',
     '/api/wtl_stores/override',
+    # De zesde job-starter van dezelfde familie. Die was al gepoort en de UI
+    # stuurde al een token, maar hij stond in geen enkele lijst: het weghalen
+    # van die poort liet dus niets omvallen. Een vangnet dat de oudste deur
+    # overslaat is geen vangnet.
+    '/api/wtl_discover',
 ]
 
 # De andere helft van die poorten. Deze twee zijn LEESroutes, maar ze geven het
@@ -276,30 +281,84 @@ def test_de_csv_export_stuurt_een_token_naar_zijn_eigen_wtl_stores():
         'dan stil leeg in plaats van een fout')
 
 
-def test_health_blijft_open_maar_geeft_geen_concurrentnamen(monkeypatch):
-    """/api/health MOET open blijven - een health-check die een token nodig
-    heeft kan niet melden dat het token stuk is. Maar `proxy_hosts` noemt de
-    concurrentwinkels die wij scrapen (en die ons weigerden), en dat is
-    dezelfde kaart. Dus: het aantal open, de namen achter de poort."""
+# Routes die OPEN blijven maar wel de proxy-snapshot teruggeven. Alle drie
+# splatten `**_proxy_health_snapshot()` of lezen er een veld uit, en daar zit
+# `proxy_hosts` in: de concurrentwinkels die ons weigerden en nu over de
+# betaalde proxy gaan. De eerste versie van deze fix dekte alleen /api/health
+# en vergat de andere twee -- daarom staat de redactie nu in de HELPER.
+PROXY_DEUREN = ['/api/health', '/api/scraper_proxy_status']
+
+
+@pytest.fixture()
+def een_proxy_host(monkeypatch):
+    """Zet één echte host in de proxy-administratie, zodat de ECHTE
+    _proxy_health_snapshot() hem moet redigeren. Niet de helper mocken: dan
+    test je de mock in plaats van de redactie."""
     monkeypatch.setattr(server, 'DROPLET_TOKEN_SECRET', GEHEIM)
     monkeypatch.delenv('DEV_LOCAL', raising=False)
-    monkeypatch.setattr(server, '_proxy_health_snapshot', lambda: {
-        'proxy_failing': False,
-        'proxy_hosts': ['dure-concurrent.example', 'nog-een.example'],
-        'proxy_hosts_count': 2,
-        'proxy_requests': 7,
-    })
+    with server._PROXY_HOSTS_LOCK:
+        server._proxy_hosts['dure-concurrent.example'] = time.monotonic() + 600
+    try:
+        yield 'dure-concurrent.example'
+    finally:
+        with server._PROXY_HOSTS_LOCK:
+            server._proxy_hosts.pop('dure-concurrent.example', None)
+
+
+@pytest.mark.parametrize('route', PROXY_DEUREN)
+def test_een_open_route_geeft_geen_concurrentnamen(een_proxy_host, route):
+    """Deze routes MOETEN open blijven - een health-check die een token nodig
+    heeft kan niet melden dat het token stuk is. Maar de namen zijn dezelfde
+    sourcing-kaart. Dus: het aantal open, de namen achter de poort."""
     client = server.app.test_client()
 
-    anoniem = client.get('/api/health', headers=EXTERN)
-    assert anoniem.status_code == 200, 'de health-check mag niet dichtgaan'
+    anoniem = client.get(route, headers=EXTERN)
+    assert anoniem.status_code == 200, f'{route} mag niet dichtgaan'
     body = anoniem.get_json()
-    assert body['proxy_hosts'] == []
-    assert body['proxy_hosts_count'] == 2, 'het aantal mag open blijven'
+    assert body['proxy_hosts'] == [], f'{route} geeft de namen weg'
+    assert body['proxy_hosts_count'] == 1, 'het aantal mag open blijven'
 
     kop = dict(EXTERN, **{'X-Droplet-Token': _token()})
-    mijn = client.get('/api/health', headers=kop).get_json()
-    assert mijn['proxy_hosts'] == ['dure-concurrent.example', 'nog-een.example']
+    mijn = client.get(route, headers=kop).get_json()
+    assert mijn['proxy_hosts'] == [een_proxy_host], (
+        f'{route} sluit de eigenaar buiten van zijn eigen diagnose')
+
+
+def test_de_namen_komen_uit_precies_een_plek():
+    """Het echte vangnet: een VIERDE deur.
+
+    /api/selftest?what=scraper_proxy splat dezelfde snapshot (en wordt hier niet
+    aangeroepen omdat die route een echte proxy-probe doet). Zolang `proxy_hosts`
+    maar op één plek in server.py geproduceerd wordt, erft elke deur de
+    redactie -- ook een nieuwe. Produceert iemand hem ergens anders opnieuw,
+    dan valt deze test om en is dat precies het moment om te kijken waarom.
+    """
+    bron = pathlib.Path(server.__file__).read_text(encoding='utf-8')
+    regels = [r.strip() for r in bron.splitlines() if "'proxy_hosts':" in r]
+
+    # Twee soorten regels zijn goed: DE producent (die de redactie doet) en een
+    # doorgeefluik dat de al geredigeerde waarde uit de helper leest. Een regel
+    # die de lijst ZELF opbouwt is de nieuwe deur waar het hier om gaat.
+    producenten = [r for r in regels if '_caller_has_droplet_token()' in r]
+    doorgeefluiken = [r for r in regels
+                      if "_proxy_health_snapshot()['proxy_hosts']" in r]
+    rest = [r for r in regels if r not in producenten and r not in doorgeefluiken]
+
+    assert len(producenten) == 1, (
+        'de redactie hoort op precies één plek te staan, gevonden: %s'
+        % [p[:70] for p in producenten])
+    assert not rest, (
+        'deze regel(s) maken proxy_hosts zonder de redactie: %s'
+        % [r[:70] for r in rest])
+
+
+def test_de_redactie_valt_niet_om_buiten_een_request():
+    """_proxy_health_snapshot() wordt ook vanuit achtergrondcode gelezen. Daar
+    is er geen request, en `request.headers` gooit dan. Zonder deze vangst zou
+    de snapshot de hele scraper-diagnose kunnen slopen."""
+    assert server._caller_has_droplet_token() is False
+    snap = server._proxy_health_snapshot()
+    assert snap['proxy_hosts'] == [] and 'proxy_hosts_count' in snap
 
 
 # ── de schrijfroutes (7 dec 2026) ─────────────────────────────────────────
@@ -393,3 +452,23 @@ def test_elke_schrijfroute_van_de_store_finder_staat_in_de_lijst():
     assert not ongepoort, (
         'nieuwe schrijfroute(s) in de store-finder zonder poort: '
         + ', '.join(ongepoort))
+
+
+def test_health_meldt_of_de_poort_kan_werken(monkeypatch):
+    """Het verschil tussen 503 en 401, van buiten te zien.
+
+    Zonder geheim op de droplet geven alle gepoorte routes 503; met een
+    verlopen sessie geven ze 401. Van buiten zijn die twee niet te
+    onderscheiden, en de medewerker krijgt in beide gevallen "log opnieuw in" --
+    terwijl het in het eerste geval een serverfout is die niemand ziet. Dit
+    veld is een BOOLEAN; de waarde van het geheim staat er nooit in.
+    """
+    client = server.app.test_client()
+
+    monkeypatch.setattr(server, 'DROPLET_TOKEN_SECRET', GEHEIM)
+    body = client.get('/api/health', headers=EXTERN).get_json()
+    assert body['droplet_gate'] is True
+    assert GEHEIM not in json.dumps(body), 'het geheim zelf mag er nooit in'
+
+    monkeypatch.setattr(server, 'DROPLET_TOKEN_SECRET', '')
+    assert client.get('/api/health', headers=EXTERN).get_json()['droplet_gate'] is False

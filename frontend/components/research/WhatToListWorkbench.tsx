@@ -1548,10 +1548,23 @@ export function WhatToListWorkbench() {
                                       )
                                     )
                                       return;
+                                    // Dit ving de fout eerst met een LEGE
+                                    // catch: een mislukte klik deed zichtbaar
+                                    // niets. Met de poort op deze route
+                                    // (7 dec) zou een dode sessie precies dat
+                                    // worden — de chip verandert niet en
+                                    // niemand weet waarom.
+                                    setAddMsg(null);
                                     void api
                                       .wtlStoreOverride(s.domain, next)
                                       .then(() => loadStores(storeMarkets))
-                                      .catch(() => {});
+                                      .catch((err: unknown) =>
+                                        setAddMsg(
+                                          `\u2715 ${s.domain}: ${
+                                            err instanceof Error ? err.message : String(err)
+                                          }`,
+                                        ),
+                                      );
                                   }}
                                   onKeyDown={(e) => e.stopPropagation()}
                                   className="text-[10px] text-accent hover:underline cursor-pointer"
