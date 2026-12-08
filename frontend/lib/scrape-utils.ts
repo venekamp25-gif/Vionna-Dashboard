@@ -62,12 +62,24 @@ export function extractColors(product: ScrapedProduct["product"]): string[] {
   const tokens = handle.split("-").filter((w) => w.length > 1 && !skip.test(w));
   if (tokens.length === 0) return [];
   // Two-word colours (`royal-blue`, `dusty-pink`) when the penultimate token is
-  // a known modifier; otherwise the single last token.
-  const modifier = /^(light|dark|deep|bright|hot|baby|dusty|royal|navy|forest|burnt|rose|ice)$/i;
+  // a known modifier; otherwise the single last token. Kept word-for-word in
+  // step with _HANDLE_COLOR_MODIFIER in backend/server.py: this list was six
+  // words short, so `aline-pastel-pink` and `aline-pale-pink` both produced the
+  // chip "Pink" -- two colourways under one name, which is how the Aline set
+  // ended up looking like duplicate products.
+  const modifier =
+    /^(light|dark|deep|bright|hot|baby|dusty|royal|navy|forest|burnt|rose|ice|pastel|neon|soft|warm|cool|pale)$/i;
+  const last = tokens[tokens.length - 1];
+  // The two words are only joined when the SECOND one is itself a colour.
+  // isColorLike() says yes as soon as ANY token is a colour word, so checking
+  // the JOINED candidate let a modifier that doubles as a colour ("rose",
+  // "navy") drag an unlisted product-type noun in with it: `aline-navy-tote`
+  // produced the chip "Navy Tote" and `aline-rose-clutch` produced
+  // "Rose Clutch". Mirrors _derive_color_from_handle in backend/server.py.
   const candidate =
-    tokens.length >= 2 && modifier.test(tokens[tokens.length - 2])
+    tokens.length >= 2 && modifier.test(tokens[tokens.length - 2]) && isColorLike(last)
       ? titleCase(tokens.slice(-2).join(" "))
-      : titleCase(tokens[tokens.length - 1]);
+      : titleCase(last);
   return isColorLike(candidate) ? [candidate] : [];
 }
 
