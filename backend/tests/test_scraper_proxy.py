@@ -191,8 +191,17 @@ def test_a_working_proxy_is_not_reported_as_failing(monkeypatch):
     assert snap['proxy_failing'] is False
     assert snap['proxy_requests'] == 1
     # The host that needed it is remembered, so the dashboard can show which
-    # shops are actually on the paid route.
-    assert snap['proxy_hosts'] == ['shop.example']
+    # shops are actually on the paid route. The NAMES are redacted here on
+    # purpose: since 2026-12-08 _proxy_health_snapshot() only spells them out
+    # for a caller holding a droplet token, and there is no request at all in
+    # this test. What this asserts is that the host was recorded and counted --
+    # that an authenticated caller really does get the names back is proven in
+    # tests/test_sourcing_routes_gated.py
+    # (test_een_open_route_geeft_geen_concurrentnamen), because a redaction
+    # that empties the dashboard too would be the silent kind of bug.
+    assert snap['proxy_hosts'] == [], 'names only for an authenticated caller'
+    assert snap['proxy_hosts_count'] == 1
+    assert list(server._proxy_hosts) == ['shop.example']
 
 
 def test_recovery_clears_the_failing_flag(monkeypatch):
