@@ -601,6 +601,7 @@ export type CatalogJobType =
   | "bold_cleanup"
   | "channels"
   | "cutline"
+  | "cutline_scan"
   | "dedup"
   | "relink"
   | "fix_titles_scan"

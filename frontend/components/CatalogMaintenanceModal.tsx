@@ -41,6 +41,17 @@ const JOB_DEFS: JobDef[] = [
     cta: "Fix cutlines",
   },
   {
+    type: "cutline_scan",
+    title: "Check colour swatch labels",
+    desc:
+      "Read-only scan: lists every colour swatch (theme.cutline) that doesn't read as a colour \u2014 " +
+      "either a product-type noun that was mistaken for one (\"Navy Tote\", \"Handtasche\") or a real " +
+      "colour the word list has never seen. Changes nothing, so it's safe to run anytime. " +
+      "Check a hit against the product photos before you relabel it.",
+    cta: "Scan swatches",
+    excludeFromRunAll: true,
+  },
+  {
     type: "dedup",
     title: "Draft true duplicates",
     desc: "Set verified duplicates to draft — only when another product has the SAME title AND the SAME featured image (now also matching a re-uploaded photo with a different extension/hash). Handle collisions with a different image are left untouched. Reversible (re-activate in Shopify).",
