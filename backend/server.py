@@ -1553,6 +1553,11 @@ def verify_products():
         return jsonify({'products': []})
 
     out = []
+    # Eenmalig per verzoek, niet per product: zonder de namenpool zou een
+    # staaltje met de EIGEN productnaam erop (de schade van 22 juni, "Aline")
+    # niet opvallen. Lukt het lezen niet, dan valt alleen die vorm weg -- de
+    # publiceerpoort en de leesronde dekken hem dan nog.
+    _cut_pool = {_deaccent(n) for n in (_name_pool_names() or [])}
     # GraphQL nodes() caps at ~250; chunk to be safe
     for i in range(0, len(gids), 100):
         chunk = gids[i:i + 100]
@@ -1586,6 +1591,14 @@ def verify_products():
                 issues.append({'level': 'fail', 'msg': 'No images attached'})
             if not cutline_val.strip():
                 issues.append({'level': 'warn', 'msg': 'No cutline (colour swatch)'})
+            elif _cutline_suspect(cutline_val, _cut_pool) in _CUTLINE_NEAR_CERTAIN:
+                # Bestaande schade laten opvallen zonder dat iemand de leesronde
+                # start: dit is dezelfde toets als de publiceerpoort, maar hier
+                # alleen als MELDING -- een waarschuwing mag nooit een publicatie
+                # of een overzicht blokkeren.
+                issues.append({'level': 'warn',
+                               'msg': f'Cutline {cutline_val.strip()!r} does not read as a '
+                                      f'colour (check the product photos)'})
             if not siblings_v.strip():
                 issues.append({'level': 'warn', 'msg': 'Siblings link missing'})
             # onlyPublished:false (above) counts channels the product is ASSIGNED to, even
@@ -5538,6 +5551,42 @@ def _cutline_suspect(cutline, names=None):
 
 
 _CUTLINE_NEAR_CERTAIN = ('type_noun', 'trailing_noun', 'product_name')
+
+_CUTLINE_REFUSAL = {
+    'type_noun': ('contains a product-type word, not a colour'),
+    'product_name': ('is a name from the product-name pool, not a colour -- this is '
+                     'exactly how "Aline" and "Margaux" ended up on colour swatches'),
+    'trailing_noun': ('is a colour word followed by a noun, so the swatch names a '
+                      'product instead of a colour -- the "Navy Tote" shape'),
+}
+
+
+def _guard_cutline(value):
+    """None when this swatch label may be written, else the reason it is refused.
+
+    theme.cutline is the COLOUR swatch a customer clicks. Until now every
+    publishing path wrote whatever it was handed: `publish()` and
+    `publish_create_variant()` take the colours straight from the request body,
+    and the old UI on `/` fills that body by guessing the colour from the last
+    word of the COMPETITOR's url (backend/index.html, `handle.split('-')`), with
+    a filter of twelve English clothing words as its only check. That is the
+    mechanism behind the 22 June 2026 damage -- product names ("Aline") and
+    product-type words ("Handtasche") on colour swatches -- and the hardening
+    that followed went into `_derive_color_from_handle`, which these paths never
+    call. So the guard belongs here, at the write, where no caller can skip it.
+
+    Only the three near-certain answers refuse. 'no_colour' deliberately does
+    NOT: that group holds real colours this vocabulary has never seen, and
+    refusing a legitimate publish is damage of its own. A label this guard lets
+    through is not thereby declared correct -- `_cutline_suspect` still reports
+    it to the reading round, and the product audit flags it in the UI.
+    """
+    reason = _cutline_suspect(value, {_deaccent(n) for n in (_name_pool_names() or [])})
+    if reason not in _CUTLINE_NEAR_CERTAIN:
+        return None
+    return (f'Colour swatch {(value or "").strip()!r} {_CUTLINE_REFUSAL[reason]}. '
+            f'It would show up as a colour a customer can click. Check the product '
+            f'photos, set the real colour and retry.')
 
 
 def _job_cutline_scan(jid, store, hdrs):
@@ -21061,6 +21110,18 @@ def _publish_one_variant(
             'images_attached': None,
         }
 
+    # GUARD: see _guard_cutline. This covers all three callers at once --
+    # publish_create_variant(), the After Quotation new-colour step, and anything
+    # added later -- because the refusal sits at the write, not at a route.
+    _cut_bad = _guard_cutline(color)
+    if _cut_bad:
+        return {
+            'error': _cut_bad + ' Nothing was created for this colour.',
+            'metafield_errors': [],
+            'image_errors': [],
+            'images_attached': None,
+        }
+
     product_handle = _publish_make_handle(product_name, color)
 
     # IDEMPOTENCY GUARD: if a product already exists at this exact handle, the
@@ -21524,6 +21585,13 @@ def publish():
     compare_at_price = _publish_clean_money(data.get('compare_at_price'))   # None = no compare price
     size_option_name = STORE_SIZE_OPTION.get(store, 'Taille')
     colors           = data.get('colors', [])
+    # Keuren voordat er iets is aangemaakt: deze route schrijft per kleur een
+    # product EN het theme.cutline-metafield, dus halverwege stoppen laat een
+    # halve publicatie achter. Zie _guard_cutline.
+    for _c in colors:
+        _cut_bad = _guard_cutline(_c)
+        if _cut_bad:
+            return jsonify({'error': _cut_bad + ' Nothing was published.'}), 400
     sizes, _sizes_fell_back = _listing_sizes(data.get('sizes'))
     siblings_handle  = data.get('siblings_handle', '')
     # images_by_color: { 'shared': [...], 'Sort': [...], 'Hvid': [...], ... }
@@ -34434,11 +34502,18 @@ def _aq_plan(state, target):
                                 'colour': new_label or p['colour'], 'rename_skus': bool(new_label),
                                 'text': txt})
             if new_label:
+                # Het plan wordt goedgekeurd voordat het wordt toegepast, dus een
+                # label dat geen kleur is hoort HIER te staan en niet halverwege
+                # de uitvoering te blokkeren -- dan blijft een halve wijziging
+                # achter. Alleen de bijna-zekere groep, zie _guard_cutline.
+                _rn_bad = _cutline_suspect(new_label) in _CUTLINE_NEAR_CERTAIN
                 ops.append({'op': 'rename', 'store': s, 'product_id': p['id'], 'row_id': r['row_id'],
                             'before': p['colour'], 'after': new_label,
                             'title_tag': _seo_page_title(p['title'] or name, new_label, p['specs']),
                             'text': f'colour "{p["colour"]}" → "{new_label}" (swatch, page title, SKUs; '
-                                    f'URL unchanged)'})
+                                    f'URL unchanged)'
+                                    + (f' — WARNING: "{new_label}" does not read as a colour; '
+                                       f'check the product photos before approving' if _rn_bad else '')})
             # compare CONTENT, not markup: the same chart rendered by another
             # version of the writer (<tr><th> vs <thead>) is not a change
             if chart_html and _size_chart_from_html(p['chart_html']) != _size_chart_from_html(chart_html):

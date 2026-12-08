@@ -2104,19 +2104,26 @@ Solène er en kjole, der er nem at tage på, og som føles behagelig fra morgen 
       const colorOpt = product.options?.find(o => /colou?r|kleur|farve|couleur/i.test(o.name))
                     || product.options?.find(o => o.values && !o.values.every(isSizeVal));
       let colors = [];
+      let colorsAreAGuess = false;
       if (colorOpt?.values?.length && !colorOpt.values.every(isSizeVal)) {
         colors = colorOpt.values.slice(0,6);
       } else {
+        // Geen echte kleur-optie op de concurrentpagina, dus raden we uit het
+        // LAATSTE woord van ZIJN url. Dat gaat geregeld mis -- "aline-handtasche"
+        // geeft "Handtasche" -- en precies zo belandden op 22 juni 2026
+        // productnamen en producttypes op kleurstaaltjes. De server weigert de
+        // ergste gevallen nu (_guard_cutline), maar een gok die eruitziet als
+        // een vaststelling is zelf het probleem: markeer hem als gok.
         const handle = product.handle || '';
         const w = handle.split('-').filter(w => w.length>2 && !/dress|top|skirt|blouse|coat|jacket|shirt|pants|jeans|mini|maxi|midi/.test(w)).pop();
-        if (w) colors = [w.charAt(0).toUpperCase()+w.slice(1)];
+        if (w) { colors = [w.charAt(0).toUpperCase()+w.slice(1)]; colorsAreAGuess = true; }
       }
       if (colors.length) {
         const translated = colors.map(c => translateColor(c));
         document.getElementById('colorChips').innerHTML = translated.map(c=>`
-          <div class="chip color-chip">
+          <div class="chip color-chip"${colorsAreAGuess ? ' style="border:1px solid #d08b00" title="Guessed from the competitor url, not from a colour option — check the product photos before publishing"' : ''}>
             <div class="color-dot" style="background:${colorDots[c]||colorDots[c.toLowerCase()]||'#ccc'}"></div>
-            ${c} <span class="chip-remove" onclick="removeChip(this)">×</span>
+            ${c}${colorsAreAGuess ? ' <span title="Guessed from the url — verify">?</span>' : ''} <span class="chip-remove" onclick="removeChip(this)">×</span>
           </div>`).join('');
         document.getElementById('cutline').value = translated.join(', ');
       }
