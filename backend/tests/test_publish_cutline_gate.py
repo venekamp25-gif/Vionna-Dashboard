@@ -88,11 +88,12 @@ def test_the_gate_never_refuses_a_label_the_dashboard_itself_writes():
 def test_an_unknown_colour_is_a_question_not_a_refusal():
     """'no_colour' is expliciet GEEN weigergrond.
 
-    Een storing of een onbekend woord mag nooit als oordeel landen. Deze drie
-    staan in colors.ts maar niet in _COLOR_WORDS, dus het predikaat noemt ze
-    'no_colour' -- en de poort laat ze door.
+    Een storing of een onbekend woord mag nooit als oordeel landen. Sinds 9 dec
+    kent _COLOR_WORDS elk label dat colors.ts schrijft, maar het is daarmee geen
+    complete kleurwoordenlijst: dit zijn drie gewone kleurnamen die er niet in
+    staan. Het predikaat noemt ze 'no_colour' -- en de poort laat ze door.
     """
-    for waarde in ('Sauge', 'Antrasiitti', 'Norsunluu'):
+    for waarde in ('Indigo', 'Lavender', 'Oxblood'):
         assert server._cutline_suspect(waarde) == 'no_colour', waarde
         assert server._guard_cutline(waarde) is None, waarde
 

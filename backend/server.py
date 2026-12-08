@@ -5473,17 +5473,43 @@ _CUTLINE_SPLIT = re.compile(r'[\s\-_/]+')
 _CUTLINE_POST_MODIFIER = re.compile(
     r'^(clair|claire|fonce|foncee|vif|vive|pale|foret)$', re.I)
 
-# Two swatch labels name a colour in a word too ambiguous to strip from running
-# text: French "or" (gold) and "vin" (wine) are ordinary words, which is why
-# _COLOR_WORDS leaves them out on purpose. As a whole SWATCH LABEL they are a
-# colour -- colors.ts writes both -- so the cutline check accepts them without
-# widening what _strip_color_kws cuts out of the shared copy.
-_CUTLINE_AMBIGUOUS_LABEL = re.compile(r'^(or|vin)$', re.I)
+# Words that count as a colour INSIDE a swatch label while staying out of
+# _COLOR_WORDS -- the deliberate escape hatch, and the reason each one is here:
+#
+#   or, vin      French "gold" and "wine", but also two of the commonest French
+#                words. "bijoux plaque or", "tache de vin": real keywords where
+#                the token is not the variant colour. _COLOR_WORDS has left them
+#                out from the start; gold is already in it as guld/gold/dore.
+#   sten, kivi   Danish and Finnish for "stone". Vionna sells accessories, and
+#                "oereringe med sten" / "kivi korvakorut" name the GEM, not the
+#                colour. A handle ending in -sten is as likely a stone product
+#                as a stone-coloured one.
+#   pierre       French "stone", and a very common first name (Pierre Cardin).
+#                "collier pierre naturelle" is a real keyword about material.
+#   malva        Finnish for mauve, but also a Nordic girl's name -- and this
+#                repo's own name pool already holds Malvina, Malina, Malena and
+#                Malin. A style called Malva would hand `malva-mekko` to
+#                _derive_color_from_handle, which would put the product NAME on
+#                the swatch: the 22 June 2026 bug exactly.
+#   stribet,     "striped" in Danish, French and Finnish. A stripe is a PATTERN,
+#   raye,        so deriving it from a handle invents a colour (the real one is
+#   raidallinen  sort/hvid). And unlike a colour it belongs in the SHARED copy:
+#                every colour variant of a striped product is striped, so
+#                "stribet kjole" and "pantalon raye" are valid keywords that
+#                _strip_color_kws must not cut. That is why these three are NOT
+#                with floral/blomstret/kukkakuvio in _COLOR_WORDS, even though
+#                those are patterns too: a floral swatch distinguishes variants,
+#                a stripe usually does not.
+#
+# Matched per TOKEN, not on the whole label, so "Or Rose" and "Sort Stribet"
+# read as colours while "Stribet Kjole" and "Pierre Sac" still do not.
+_CUTLINE_SWATCH_ONLY_WORD = re.compile(
+    r'^(or|vin|sten|kivi|pierre|malva|stribet|raye|raidallinen)$', re.I)
 
 
 def _cutline_is_colour_word(token):
     return bool(_is_color_kw(token)
-                or _CUTLINE_AMBIGUOUS_LABEL.match(_deaccent(token)))
+                or _CUTLINE_SWATCH_ONLY_WORD.match(_deaccent(token)))
 
 
 def _cutline_suspect(cutline, names=None):
@@ -5515,11 +5541,12 @@ def _cutline_suspect(cutline, names=None):
                        joined string because ANY word in it was a colour.
     'no_colour'     -- not one word in it is a colour. The weakest signal by
                        far: it is EITHER an invented label ("Margaux", "53cm")
-                       OR a real colour _COLOR_WORDS has never seen. Of the 120
-                       distinct labels frontend/lib/colors.ts itself writes as
-                       cutlines, 41 are not in _COLOR_WORDS today ("Rust", "Sauge",
-                       "Blush", "Suklaa", "Pinkki"...), so this group reads as a
-                       question, never as a verdict.
+                       OR a real colour this vocabulary has never seen. Since
+                       9 Dec 2026 every one of the 120 labels
+                       frontend/lib/colors.ts itself writes IS known (43 were
+                       not), so a hit here no longer means "our own word list is
+                       behind" -- but a swatch can still carry a colour no list
+                       has, so it stays a question, never a verdict.
 
     The one-word case is why the order matters: for a single token "the last
     word is not a colour" and "no word is a colour" are the SAME statement, so
@@ -5659,9 +5686,10 @@ def _job_cutline_scan(jid, store, hdrs):
                      f"colour swatch, the \"Navy Tote\" / \"Handtasche\" shape: {sure}. ")
         if n_ask:
             text += (f"WORTH A LOOK ({n_ask}) -- no word in these is a colour, which is EITHER an "
-                     f"invented label OR a real colour _COLOR_WORDS has never seen -- the "
-                     f"dashboard's own translation list (frontend/lib/colors.ts) still holds labels "
-                     f"this vocabulary does not know -- so treat this group as a question: {ask}. ")
+                     f"invented label OR a real colour _COLOR_WORDS has never seen. Since 9 Dec 2026 "
+                     f"every label the dashboard itself writes (frontend/lib/colors.ts) IS known, but "
+                     f"that list is not a complete colour vocabulary -- \"Indigo\" and \"Lavender\" are "
+                     f"still missing -- so treat this group as a question: {ask}. ")
         text += "Check a hit against the product photos before you relabel it."
     else:
         text = 'SCAN (no changes made): every swatch label on this store reads as a colour.'
@@ -13413,6 +13441,35 @@ _COLOR_WORDS = {
     # set, so omitting them would reject legitimate cutlines like "Sarcelle".
     "sarcelle", "petrole", "petrol", "petroli", "leopard", "leopardi", "panter",
     "floral", "fleuri", "fleurie", "blomstret", "kukkakuvio", "gebloemd", "bloemen",
+    # 9 dec 2026: deze twee lijsten waren nooit met elkaar vergeleken.
+    # COLOR_TRANSLATIONS in frontend/lib/colors.ts is de tabel waaruit het
+    # dashboard de cutline SCHRIJFT: 141 regels, 120 unieke labels. Daarvan kende
+    # _COLOR_WORDS er 43 niet, met twee gevolgen tegelijk -- de leesronde stelde
+    # een vraag over een goed staaltje, en _strip_color_kws liet datzelfde
+    # kleurwoord in de GEDEELDE productcopy staan, waar het fout is op elke
+    # andere kleurvariant. Hier staan 34 ervan; de overige 9 zijn woorden die los
+    # in een zin iets anders betekenen en staan in _CUTLINE_SWATCH_ONLY_WORD.
+    # Gemeten voordat ze erbij kwamen: van 1104 zoekwoord-achtige strings in deze
+    # repo worden er door deze 34 nul nieuw als kleur gezien, en geen van de 34
+    # botst met de productnamenpool.
+    "blush", "roosa",                                  # blush
+    "kamel", "kamelinruskea",                          # camel
+    "champagne", "samppanja",                          # champagne
+    "antrasiitti", "koks",                             # charcoal
+    "chokolade", "suklaa",                             # chocolate
+    "metsanvihrea", "skovgron",                        # forest green
+    "pinkki",                                          # hot pink
+    "elfenben", "norsunluu",                           # ivory
+    "lysegra", "vaaleanharmaa",                        # light grey
+    "mauve",                                           # mauve
+    "minttu",                                          # mint
+    "sennep", "sinappi",                               # mustard
+    "oliivi", "oliven",                                # olive
+    "violetti",                                        # purple
+    "rouille", "ruoste", "rust",                       # rust
+    "salvianvihrea", "salvie", "sauge",                # sage
+    "fauve", "tan", "vaaleanruskea",                   # tan
+    "vinrod",                                          # wine
 }
 
 

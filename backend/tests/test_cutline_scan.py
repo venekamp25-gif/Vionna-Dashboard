@@ -138,10 +138,56 @@ def test_a_pool_name_that_is_also_a_colour_stays_a_good_swatch(val):
 @pytest.mark.parametrize('val', ['Or', 'Vin'])
 def test_the_two_labels_too_ambiguous_to_strip_are_still_colours(val):
     """_COLOR_WORDS laat "or" (goud) en "vin" (wijn) er met opzet uit: als los
-    woord in een zin zijn ze geen kleur, dus _strip_color_kws zou halve zinnen
-    uit de gedeelde copy snijden. Als HEEL swatch-label zijn ze wel een kleur,
-    en colors.ts schrijft ze ook zo."""
+    woord in een zin zijn ze geen kleur, dus _strip_color_kws zou echte
+    zoekwoorden uit de gedeelde copy snijden. Als swatch-label zijn ze wel een
+    kleur, en colors.ts schrijft ze ook zo."""
     assert server._cutline_suspect(val) is None
+
+
+# Het ontsnappingsluik zelf vastgezet. Zonder dit net is het de makkelijke
+# uitweg: wie een nieuw label niet in _COLOR_WORDS wil zetten, zet het hier en
+# de ratel hierboven blijft op 0 staan. Een woord toevoegen hoort dus deze lijst
+# EN deze test te veranderen, met de reden erbij in server.py.
+SWATCH_ONLY = ['or', 'vin', 'sten', 'kivi', 'pierre', 'malva',
+               'stribet', 'raye', 'raidallinen']
+
+
+def test_the_escape_hatch_holds_exactly_these_words():
+    treffers = sorted(w for w in SWATCH_ONLY
+                      if server._CUTLINE_SWATCH_ONLY_WORD.match(w))
+    assert treffers == sorted(SWATCH_ONLY), 'een woord is uit de lijst gevallen'
+    # en niets anders: geen sluipend verbreed patroon
+    for vreemd in ('rust', 'sauge', 'blush', 'navy', 'tote', 'kjole', 'orange',
+                   'vinrod', 'stribetkjole', 'pierrecardin', ''):
+        assert not server._CUTLINE_SWATCH_ONLY_WORD.match(vreemd), vreemd
+
+
+@pytest.mark.parametrize('woord', SWATCH_ONLY)
+def test_an_escape_hatch_word_is_not_a_colour_keyword(woord):
+    """Dit is waarom ze hier staan en niet in _COLOR_WORDS.
+
+    Zouden ze in _COLOR_WORDS staan, dan gooide _strip_color_kws echte
+    zoekwoorden uit de GEDEELDE copy ("stribet kjole", "collier pierre
+    naturelle") en verzon _derive_color_from_handle een kleur uit een handle die
+    op zo'n woord eindigt.
+    """
+    assert not server._is_color_kw(woord), (
+        f'{woord!r} staat nu in _COLOR_WORDS -- dan hoort hij uit het '
+        f'ontsnappingsluik, niet erin')
+    assert server._cutline_suspect(woord) is None, (
+        f'{woord!r} wordt niet meer als staaltje-kleur herkend')
+
+
+@pytest.mark.parametrize('waarde,verwacht', [
+    ('Stribet', None),             # heel het staaltje: een geldig patroonlabel
+    ('Sort Stribet', None),        # kleur + patroon: ook goed
+    ('Or Rose', None),             # rosegoud
+    ('Stribet Kjole', 'type_noun'),   # producttype erachter: nog steeds schade
+    ('Pierre Sac', 'type_noun'),
+    ('Navy Stribet', None),
+])
+def test_the_escape_hatch_is_matched_per_token(waarde, verwacht):
+    assert server._cutline_suspect(waarde) == verwacht
 
 
 @pytest.mark.parametrize('val', ECHTE_KLEUREN)
@@ -204,7 +250,7 @@ def test_no_label_the_dashboard_writes_is_called_near_certain_damage():
 # de scan stelt een vraag over een goed label, en _strip_color_kws laat datzelfde
 # kleurwoord in de GEDEELDE productcopy staan -- waar het fout is op elke andere
 # kleurvariant. Dat laatste is de hardste regel van dit project.
-LABELS_NOG_ONBEKEND = 41
+LABELS_NOG_ONBEKEND = 0
 
 
 def test_the_gap_between_the_two_colour_vocabularies_does_not_grow():
