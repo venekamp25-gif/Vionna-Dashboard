@@ -42,6 +42,36 @@ export function isSessionExpired(e: unknown): boolean {
   return e instanceof Error && e.message === SESSION_EXPIRED_MESSAGE;
 }
 
+/** Een fout MET de HTTP-status eraan.
+ *
+ *  Zonder dit is "deze job bestaat niet (meer)" (404) niet te onderscheiden van
+ *  "de droplet is even weg" (502/503/504) of "het geheim staat niet op de
+ *  machine" (503 van de poort). Een poll-lus moet dat verschil weten: bij een
+ *  404 is de job echt klaar of weg en mag hij stoppen, bij de rest is het een
+ *  STORING en mag hij nooit "klaar" melden. De melding zelf blijft exact gelijk,
+ *  dus bestaande lezers (en tests die op de tekst letten) merken hier niets van. */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** De HTTP-status van een fout, of null als die er niet bij zat (netwerkfout). */
+export function apiStatus(e: unknown): number | null {
+  return e instanceof ApiError ? e.status : null;
+}
+
+/** Dezelfde fout die `call()` gooit bij een dode sessie, voor code die het zelf
+ *  moet vaststellen zonder een verzoek te doen -- bijvoorbeeld een poll-lus die
+ *  op een BEVROREN momentopname kijkt in plaats van op een antwoord. Zo blijft
+ *  er een plek die de tekst kent, en herkent isSessionExpired() hem ook. */
+export function sessionExpiredError(): ApiError {
+  return new ApiError(401, SESSION_EXPIRED_MESSAGE);
+}
+
 /** OAuth start URL for connecting / re-authorising a store's Shopify token (#8). */
 export function backendAuthUrl(store: string): string {
   return `${BACKEND_URL}/auth/${store}`;
@@ -153,7 +183,8 @@ async function call<T>(
       try {
         const r = await fetchOnce(token);
         if (isRead && isTransientStatus(r.status)) {
-          lastErr = new Error(`HTTP ${r.status}`);
+          // Status meegeven: een lus mag een 503 nooit voor "klaar" aanzien.
+          lastErr = new ApiError(r.status, `HTTP ${r.status}`);
           continue; // server briefly unavailable (e.g. restarting) — retry
         }
         return r;
@@ -176,7 +207,7 @@ async function call<T>(
       if (fresh) res = await fetchResilient(fresh);
     }
     if (res.status === 401) {
-      throw new Error(SESSION_EXPIRED_MESSAGE);
+      throw new ApiError(401, SESSION_EXPIRED_MESSAGE);
     }
   } else {
     res = await fetchResilient(null);
@@ -188,7 +219,7 @@ async function call<T>(
     // act on ("Higgsfield account is out of credits…"). Show THAT, not the JSON
     // envelope around it — during bug #42 the real reason was in the response
     // body the whole time and nobody could read it past the `{"error":"…` blob.
-    throw new Error(serverErrorMessage(text) ?? `API ${path} → ${res.status}: ${text.slice(0, 200)}`);
+    throw new ApiError(res.status, serverErrorMessage(text) ?? `API ${path} → ${res.status}: ${text.slice(0, 200)}`);
   }
   return res.json() as Promise<T>;
 }
@@ -214,7 +245,7 @@ async function downloadAuthed(path: string, fallbackName: string): Promise<void>
     const fresh = await getDropletToken(true);
     if (fresh) res = await once(fresh);
   }
-  if (res.status === 401) throw new Error(SESSION_EXPIRED_MESSAGE);
+  if (res.status === 401) throw new ApiError(401, SESSION_EXPIRED_MESSAGE);
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     throw new Error(

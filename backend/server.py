@@ -8211,6 +8211,40 @@ def _selftest_ttl(what):
     return _SELFTEST_TTL_BY_CHECK.get(what, _SELFTEST_TTL)
 
 
+# De selftest-cache is gesleuteld op ?what= en op NIETS anders. Alles wat per
+# BELLER verschilt mag er dus niet in, want dan bepaalt wie binnen de TTL als
+# eerste klopt wat de VOLGENDE te zien krijgt. Dat gaat twee kanten op en beide
+# zijn stil:
+#   - een ingelogde beller vult de cache met de concurrentnamen, en een anonieme
+#     curl krijgt ze er 120 s lang uit -- precies de sourcing-kaart die 7 dec
+#     2026 achter de poort ging (deze route is bewust ongepoort);
+#   - een anonieme beller vult de cache met een LEGE lijst, en de eigenaar leest
+#     daarna bij zijn eigen diagnose "geen enkele winkel op de betaalde route"
+#     terwijl proxy_hosts_count iets anders zegt. Een gecachet niet-antwoord dat
+#     als oordeel landt.
+# `proxy_hosts` is trouwens ook geen UITKOMST maar data, en deze route belooft
+# in haar eigen docstring alleen uitkomsten.
+_SELFTEST_PER_BELLER = ('proxy_hosts',)
+
+
+def _selftest_zonder_per_beller(result):
+    """Wat er WEL in de cache mag."""
+    return {k: v for k, v in result.items() if k not in _SELFTEST_PER_BELLER}
+
+
+def _selftest_antwoord(result):
+    """Het antwoord zoals DEZE beller het mag zien: de gecachete uitkomst, plus
+    de per-beller velden live opnieuw bepaald bij de ene producent.
+
+    Alleen de tak die de proxy-snapshot uitsplat heeft deze velden, en
+    `proxy_hosts_count` blijft in de cache staan -- dat is dus het betrouwbare
+    teken. Zo verandert de vorm van de andere antwoorden niet."""
+    out = _selftest_zonder_per_beller(result)
+    if 'proxy_hosts_count' in out:
+        out['proxy_hosts'] = _proxy_health_snapshot()['proxy_hosts']
+    return out
+
+
 def _higgsfield_generate_status():
     """What the LAST ?what=higgsfield run found — reads the cache, never spends.
 
@@ -8374,7 +8408,7 @@ def api_selftest():
     now = time.time()
     hit = _SELFTEST_CACHE.get(what)
     if hit and (now - hit['ts']) < _selftest_ttl(what):
-        out = dict(hit['result'])
+        out = _selftest_antwoord(hit['result'])
         out['from_cache'] = True
         out['cache_age_seconds'] = int(now - hit['ts'])
         return jsonify(out)
@@ -8385,13 +8419,16 @@ def api_selftest():
             hit = _SELFTEST_CACHE.get(what)
             now = time.time()
             if hit and (now - hit['ts']) < _selftest_ttl(what):
-                out = dict(hit['result'])
+                out = _selftest_antwoord(hit['result'])
                 out['from_cache'] = True
                 out['cache_age_seconds'] = int(now - hit['ts'])
                 return jsonify(out)
             result = _selftest_higgsfield() if what == 'higgsfield' else _selftest_claude()
-            _SELFTEST_CACHE[what] = {'ts': now, 'result': result}
-        out = dict(result)
+            # Deze twee dragen vandaag geen per-beller velden, maar ze gaan door
+            # dezelfde twee helpers als de rest: een regel die maar op een van
+            # de twee cache-paden staat is precies hoe dit gat ontstond.
+            _SELFTEST_CACHE[what] = {'ts': now, 'result': _selftest_zonder_per_beller(result)}
+        out = _selftest_antwoord(result)
         out['from_cache'] = False
         return jsonify(out)
     if what == 'keywords':
@@ -8430,8 +8467,8 @@ def api_selftest():
                       f'down for scraping; confirm with a real scan.'
             result = {'ok': False, 'inconclusive': True, 'message': msg,
                   **_proxy_health_snapshot()}
-    _SELFTEST_CACHE[what] = {'ts': now, 'result': result}
-    out = dict(result)
+    _SELFTEST_CACHE[what] = {'ts': now, 'result': _selftest_zonder_per_beller(result)}
+    out = _selftest_antwoord(result)
     out['from_cache'] = False
     return jsonify(out)
 

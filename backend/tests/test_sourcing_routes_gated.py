@@ -327,14 +327,19 @@ def test_een_open_route_geeft_geen_concurrentnamen(een_proxy_host, route):
 def test_de_namen_komen_uit_precies_een_plek():
     """Het echte vangnet: een VIERDE deur.
 
-    /api/selftest?what=scraper_proxy splat dezelfde snapshot (en wordt hier niet
-    aangeroepen omdat die route een echte proxy-probe doet). Zolang `proxy_hosts`
-    maar op één plek in server.py geproduceerd wordt, erft elke deur de
-    redactie -- ook een nieuwe. Produceert iemand hem ergens anders opnieuw,
-    dan valt deze test om en is dat precies het moment om te kijken waarom.
+    Zolang `proxy_hosts` maar op één plek in server.py geproduceerd wordt, erft
+    elke deur de redactie -- ook een nieuwe. Produceert iemand hem ergens
+    anders opnieuw, dan valt deze test om en is dat precies het moment om te
+    kijken waarom.
+
+    LET OP, en dit was een echt gat in de eerste versie van deze test: hij keek
+    alleen naar regels met `'proxy_hosts':` (een dict-sleutel) en zag dus geen
+    TOEWIJZING `out['proxy_hosts'] = ...`. Juist zo'n toewijzing staat er sinds
+    de selftest-cache gerepareerd is. Beide vormen worden nu geteld.
     """
     bron = pathlib.Path(server.__file__).read_text(encoding='utf-8')
-    regels = [r.strip() for r in bron.splitlines() if "'proxy_hosts':" in r]
+    regels = [r.strip() for r in bron.splitlines()
+              if "'proxy_hosts':" in r or "['proxy_hosts'] =" in r]
 
     # Twee soorten regels zijn goed: DE producent (die de redactie doet) en een
     # doorgeefluik dat de al geredigeerde waarde uit de helper leest. Een regel
@@ -350,6 +355,80 @@ def test_de_namen_komen_uit_precies_een_plek():
     assert not rest, (
         'deze regel(s) maken proxy_hosts zonder de redactie: %s'
         % [r[:70] for r in rest])
+
+
+@pytest.fixture()
+def selftest_proxy_deur(monkeypatch, een_proxy_host):
+    """De DERDE deur: /api/selftest?what=scraper_proxy.
+
+    Alleen de probe wordt vervangen -- die gaat echt het internet op. De
+    redactie, de cache en _proxy_health_snapshot() zijn de echte code, want
+    juist hun samenspel ging hier mis. De probe geeft de 'inconclusive'-vorm
+    terug (geen verified, geen proxy_ip): dat is de enige tak die de snapshot
+    uitsplat, en precies het geval dat in de code-commentaar beschreven staat.
+    """
+    monkeypatch.setattr(server, '_scraper_proxy_probe', lambda: {'error_detail': None})
+    server._SELFTEST_CACHE.pop('scraper_proxy', None)
+    try:
+        yield een_proxy_host
+    finally:
+        server._SELFTEST_CACHE.pop('scraper_proxy', None)
+
+
+def test_de_selftest_cache_geeft_de_namen_niet_door_aan_een_vreemde(selftest_proxy_deur):
+    """De cache is gesleuteld op ?what= en op NIETS anders.
+
+    Dus: de eigenaar vraagt zijn diagnose op (met token, dus MET namen), en
+    binnen de TTL vraagt een willekeurige bezoeker dezelfde open URL op. Zonder
+    de reparatie kreeg die de concurrentnamen zo uit de cache terug -- de
+    sourcing-kaart, langs de deur die deze PR juist dichtzette.
+    """
+    client = server.app.test_client()
+    pad = '/api/selftest?what=scraper_proxy'
+
+    kop = dict(EXTERN, **{'X-Droplet-Token': _token()})
+    mijn = client.get(pad, headers=kop).get_json()
+    assert mijn['proxy_hosts'] == [selftest_proxy_deur], (
+        'de eigenaar hoort zijn eigen diagnose wel te zien')
+
+    vreemde = client.get(pad, headers=EXTERN).get_json()
+    assert vreemde.get('from_cache') is True, 'de cache moet hier aan het werk zijn'
+    assert vreemde['proxy_hosts'] == [], 'de cache lekt de namen aan een vreemde'
+    assert vreemde['proxy_hosts_count'] == 1, 'het aantal mag open blijven'
+
+
+def test_de_selftest_cache_maakt_de_eigen_diagnose_niet_leeg(selftest_proxy_deur):
+    """En dezelfde fout de andere kant op, die stiller is.
+
+    Klopt er eerst een anonieme bezoeker, dan stond de LEGE lijst in de cache en
+    las de eigenaar daarna "geen enkele winkel op de betaalde route" terwijl de
+    teller 1 zei. Een gecachet niet-antwoord dat als oordeel landt -- precies
+    wat in dit project nooit mag.
+    """
+    client = server.app.test_client()
+    pad = '/api/selftest?what=scraper_proxy'
+
+    vreemde = client.get(pad, headers=EXTERN).get_json()
+    assert vreemde['proxy_hosts'] == []
+
+    kop = dict(EXTERN, **{'X-Droplet-Token': _token()})
+    mijn = client.get(pad, headers=kop).get_json()
+    assert mijn.get('from_cache') is True, 'de cache moet hier aan het werk zijn'
+    assert mijn['proxy_hosts'] == [selftest_proxy_deur], (
+        'de cache van een vreemde maakt de eigen diagnose leeg')
+
+
+def test_de_cache_zelf_bewaart_de_namen_niet(selftest_proxy_deur):
+    """De kern van de reparatie, los van de routes: wat per BELLER verschilt
+    hoort niet in een cache die op ?what= gesleuteld is."""
+    client = server.app.test_client()
+    kop = dict(EXTERN, **{'X-Droplet-Token': _token()})
+    client.get('/api/selftest?what=scraper_proxy', headers=kop)
+
+    bewaard = server._SELFTEST_CACHE['scraper_proxy']['result']
+    assert 'proxy_hosts' not in bewaard, (
+        'de namen staan in de cache en komen er dus bij de volgende beller uit')
+    assert bewaard['proxy_hosts_count'] == 1, 'het aantal mag wel bewaard worden'
 
 
 def test_de_redactie_valt_niet_om_buiten_een_request():

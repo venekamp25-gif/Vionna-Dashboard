@@ -119,27 +119,176 @@ test("the publish poller stops on an expired session instead of 25 minutes of Wo
   assert.match(publishStep, /continue; \/\/ transient network blip/);
 });
 
-test("waitForJob does not read a closed door as a finished job", () => {
-  // Dit was de ergste van de ronde: `catch { j = null }` met de noot
-  // "404 -> treat as finished". Met de poort op /api/catalog_job/status is een
-  // dode sessie ook een fout, en dan meldde de onderhoudsmodal na nul seconden
-  // "gereed" terwijl de job nog liep. Een valse 200, stiller dan de vorige.
-  const jobs = readFileSync(join(root, "lib", "catalogJobs.ts"), "utf8");
-  assert.match(jobs, /new Promise\(\(resolve, reject\) =>/);
-  assert.match(jobs, /if \(isSessionExpired\(e\)\) \{\s*\n\s*reject\(e\);/);
-  // en een 404 blijft wél "klaar": de job is dan echt weg
-  assert.match(jobs, /j = null; \/\/ 404/);
+// --- waitForJob: GEDRAG, niet de brontekst ------------------------------------
+// De eerste versie van deze twee tests pinde letterlijke regels ("j = null; //
+// 404", "anyRunning() && !sessionDead ? setTimeout"). Dat ging twee keer mis:
+// ze vielen om toen de code BETER werd, en erger, ze konden groen staan terwijl
+// het gedrag fout was -- precies het verwijt dat deze PR aan de oude code maakt.
+// Dus nu de echte keten: alleen `fetch` is nep, `call()`, de 401-hermunt,
+// ApiError en waitForJob lopen allemaal zelf mee.
+function nepFetch(routes: Record<string, () => { status: number; body?: unknown }>) {
+  const vorige = globalThis.fetch;
+  (globalThis as unknown as { fetch: unknown }).fetch = async (url: unknown) => {
+    const u = String(url);
+    const sleutel = Object.keys(routes).find((k) => u.includes(k));
+    if (!sleutel) throw new Error(`onverwachte fetch in de test: ${u}`);
+    const { status, body } = routes[sleutel]();
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      json: async () => body ?? {},
+      text: async () => JSON.stringify(body ?? {}),
+    };
+  };
+  return () => {
+    (globalThis as unknown as { fetch: unknown }).fetch = vorige;
+  };
+}
+
+const TOKEN_OK = () => ({ status: 200, body: { token: "t", expires_in: 300 } });
+const START_OK = () => ({ status: 200, body: { job_id: "job_1", status: "running" } });
+
+test("a dead session makes waitForJob reject instead of waiting forever", { timeout: 15000 }, async () => {
+  // DIT was het gat dat de controleronde vond in mijn eigen fix: de nieuwe
+  // reject zat alleen in het pad waar de job NIET in de gedeelde momentopname
+  // staat. Stond hij er wel, dan bleef die momentopname bevroren op "running"
+  // (de lus was immers gestopt) en wachtte de modal eeuwig, zonder een woord.
+  const { startCatalogJob, waitForJob } = await import("../lib/catalogJobs");
+  const herstel = nepFetch({
+    "/api/droplet-token": TOKEN_OK,
+    "/api/catalog_job/start": START_OK,
+    "/api/catalog_job/list": () => ({ status: 401, body: { error: "gate" } }),
+    "/api/catalog_job/status": () => ({ status: 200, body: { id: "job_1", status: "running" } }),
+  });
+  try {
+    await startCatalogJob("dk", "dedup");
+    // kick() geeft de lus nog een kans; die faalt ook en zet de vlag.
+    await new Promise((r) => setTimeout(r, 30));
+    await assert.rejects(waitForJob("job_1"), /session has expired/i);
+  } finally {
+    herstel();
+  }
+});
+
+test("a 404 on the status route still means the job is really gone", { timeout: 15000 }, async () => {
+  const { startCatalogJob, waitForJob } = await import("../lib/catalogJobs");
+  const herstel = nepFetch({
+    "/api/droplet-token": TOKEN_OK,
+    "/api/catalog_job/start": START_OK,
+    "/api/catalog_job/list": () => ({ status: 200, body: { jobs: [] } }),
+    "/api/catalog_job/status": () => ({ status: 404, body: { error: "unknown job id" } }),
+  });
+  try {
+    await startCatalogJob("dk", "dedup"); // lijst lukt -> de vlag staat weer uit
+    assert.equal(await waitForJob("job_weg"), null);
+  } finally {
+    herstel();
+  }
+});
+
+test("a storing on the status route is never read as a finished job", { timeout: 15000 }, async () => {
+  // 503 is wat de poort zelf geeft als DROPLET_TOKEN_SECRET niet op de machine
+  // staat, en 502/504 wat een herstart geeft. De oude code las elke fout als
+  // "klaar"; mijn eerste fix zonderde alleen 401 uit, dus een 503 meldde nog
+  // steeds gereed. Hier zit de storing hem uit en komt de ECHTE stand terug.
+  const { startCatalogJob, waitForJob } = await import("../lib/catalogJobs");
+  let n = 0;
+  const herstel = nepFetch({
+    "/api/droplet-token": TOKEN_OK,
+    "/api/catalog_job/start": START_OK,
+    "/api/catalog_job/list": () => ({ status: 200, body: { jobs: [] } }),
+    "/api/catalog_job/status": () =>
+      ++n === 1
+        ? { status: 503, body: { error: "secret missing" } }
+        : { status: 200, body: { id: "job_2", status: "done", summary: "4 fixed" } },
+  });
+  try {
+    await startCatalogJob("dk", "dedup");
+    const j = await waitForJob("job_2");
+    assert.equal(j?.status, "done", "een 503 mag niet als klaar landen");
+    assert.ok(n >= 2, "de storing had opnieuw geprobeerd moeten worden");
+  } finally {
+    herstel();
+  }
 });
 
 test("the job badge stops polling a closed door instead of forever", () => {
-  // anyRunning() blijft true op een bevroren momentopname, dus zonder deze vlag
-  // pollde de module elke 2,5 s eindeloos door tegen een 401.
+  // Deze blijft een broncontrole (de lus-timer is van buiten niet te zien),
+  // maar nu op de VOORWAARDEN en niet op de opmaak van een enkele regel.
   const jobs = readFileSync(join(root, "lib", "catalogJobs.ts"), "utf8");
-  assert.match(jobs, /let sessionDead = false;/);
+  const lus = jobs.slice(jobs.indexOf("function loop()"), jobs.indexOf("function kick()"));
+  assert.ok(lus.length > 0, "function loop() is verdwenen");
+  assert.match(lus, /!sessionDead/, "een dode sessie moet de lus stoppen");
+  assert.match(lus, /listMisses < MAX_MISSES/, "een lange storing moet de lus ook stoppen");
   assert.match(jobs, /if \(isSessionExpired\(e\)\) sessionDead = true;/);
-  assert.match(jobs, /anyRunning\(\) && !sessionDead \? setTimeout/);
   // en na opnieuw inloggen mag hij weer aan
-  assert.match(jobs, /function kick\(\) \{[\s\S]{0,260}sessionDead = false;/);
+  assert.match(jobs, /function kick\(\) \{[\s\S]{0,320}sessionDead = false;/);
+});
+
+// --- een storing mag nooit als UITKOMST op het scherm komen -------------------
+// Drie plekken slikten hun fout en toonden de leegte als een meting. Alle drie
+// bellen een route die 7 dec 2026 achter de poort ging, dus alle drie konden
+// vanaf dat moment stil het verkeerde zeggen.
+
+test("a publish history that did not load never reads as 'not a duplicate'", () => {
+  // DE ERNSTIGSTE van de drie. useRecentHistory bestaat om te waarschuwen dat
+  // je deze naam net al publiceerde. Met `.catch(() => {})` bleef de lijst leeg
+  // bij een 401 op het nu gepoorte /api/history, gaf findRecentDuplicate null,
+  // en viel de waarschuwing stil weg. Dezelfde regel als bij de namenlijst:
+  // onbekend is niet uniek.
+  const hook = readFileSync(join(root, "lib", "useRecentHistory.ts"), "utf8");
+  assert.match(hook, /unavailable/, "de hook moet een storing kunnen melden");
+  assert.doesNotMatch(
+    hook,
+    /\.catch\(\(\) => \{\}\)/,
+    "een lege catch maakt 'niet geladen' hier gelijk aan 'geen dubbele'"
+  );
+  assert.match(hook, /setUnavailable\(true\)/);
+  assert.match(hook, /return \{ entries, loading, unavailable \}/);
+
+  // en de kant die de medewerker ziet
+  const review = readFileSync(join(root, "components", "steps", "ReviewStep.tsx"), "utf8");
+  assert.match(review, /unavailable: historyUnavailable/);
+  assert.match(
+    review,
+    /if \(historyUnavailable\) \{[\s\S]{0,420}duplicate-unchecked/,
+    "ReviewStep moet het zeggen in de checklist, niet alleen weten"
+  );
+});
+
+test("a gate error on the stores list is not shown as 'no stores yet'", () => {
+  // `.catch(() => null)` op elke markt + "No known competitor stores yet" =
+  // een storing als oordeel, en nog een geloofwaardig oordeel ook: je zou een
+  // winkel gaan toevoegen die er al in staat.
+  assert.match(wb, /const \[storesErr, setStoresErr\]/);
+  assert.match(wb, /fouten\.push\(e\)/, "de fout moet bewaard worden, niet weggegooid");
+  assert.match(
+    wb,
+    /storesErr \? \(/,
+    "de leegstaat moet eerst naar de fout kijken voor hij 'nog geen winkels' zegt"
+  );
+  // en een DEEL dat niet antwoordde maakt de lijst incompleet, geen volledige
+  assert.match(wb, /markets did not answer/);
+});
+
+test("a gate error on the risers panel says which error", () => {
+  assert.match(wb, /const \[moversErr, setMoversErr\]/);
+  assert.match(wb, /setMoversErr\(e instanceof Error \? e\.message : null\)/);
+  assert.match(wb, /\{moversErr \?\? "Couldn't check right now/);
+});
+
+test("a storing never resolves as a verdict in the job poller", () => {
+  // Het tegengif in code: alleen een 404 betekent "klaar of weg". Dit is de
+  // regel die bij de eerste fix ontbrak, waardoor een 503 van de poort zelf
+  // nog steeds "gereed" meldde. Het GEDRAG staat hierboven in een echte test;
+  // deze zet de bedoeling vast zodat niemand hem per ongeluk verruimt.
+  const jobs = readFileSync(join(root, "lib", "catalogJobs.ts"), "utf8");
+  assert.match(jobs, /apiStatus\(e\) === 404/);
+  assert.doesNotMatch(
+    jobs,
+    /j = null; \/\/ 404/,
+    "de oude 'elke fout is klaar'-regel mag niet terugkomen"
+  );
 });
 
 test("a failed AliExpress-override says so instead of doing nothing visible", () => {

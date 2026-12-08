@@ -140,10 +140,19 @@ export function WhatToListWorkbench() {
   const [scanning, setScanning] = useState(false);
   const [movers, setMovers] = useState<Awaited<ReturnType<typeof api.bestsellerMovers>> | null>(null);
   const [moversLoading, setMoversLoading] = useState(false);
+  const [moversErr, setMoversErr] = useState<string | null>(null);
 
   const [funnelType, setFunnelType] = useState<TypeRow | null>(null);
   const [wtlStores, setWtlStores] = useState<Awaited<ReturnType<typeof api.wtlStores>> | null>(null);
   const [storesLoading, setStoresLoading] = useState(false);
+  // Waarom er geen lijst is. Zonder dit onderscheid toonde een 401 op het
+  // gepoorte /api/wtl_stores (7 dec 2026) de tekst "No known competitor stores
+  // yet" -- een STORING als OORDEEL, en nog een vertrouwenwekkend oordeel ook:
+  // je zou een winkel gaan toevoegen die er al lang in staat.
+  const [storesErr, setStoresErr] = useState<string | null>(null);
+  // Sommige markten mislukt en andere niet? Dan is de lijst niet fout maar
+  // INCOMPLEET, en dat moet erbij staan voor je 'm als volledig leest.
+  const [storesPartial, setStoresPartial] = useState<string | null>(null);
   // UIT by default: dit is de SOURCING-lat (>=50k lokale bezoekers). Die eist in
   // DK ~77k bezoekers om de omzetdrempel te halen — per definitie een gevestigd
   // merk. Als weergavefilter verborg hij precies de dropshippers die je zoekt.
@@ -206,8 +215,16 @@ export function WhatToListWorkbench() {
   useEffect(() => {
     setMoversLoading(true);
     api.bestsellerMovers(moversStore)
-      .then(setMovers)
-      .catch(() => setMovers(null))
+      .then((r) => {
+        setMovers(r);
+        setMoversErr(null);
+      })
+      // Ook hier: /api/bestseller_movers is sinds 7 dec gepoort, dus "kon niet"
+      // kan "log opnieuw in" betekenen. Dat staat er dan.
+      .catch((e: unknown) => {
+        setMovers(null);
+        setMoversErr(e instanceof Error ? e.message : null);
+      })
       .finally(() => setMoversLoading(false));
   }, [moversStore]);
 
@@ -228,21 +245,41 @@ export function WhatToListWorkbench() {
     // quiet = background refresh (a discovery run just added a store): keep the
     // list on screen instead of flashing it to "Loading stores…" every poll.
     if (!opts?.quiet) setStoresLoading(true);
+    const fouten: unknown[] = [];
     try {
       const per = await Promise.all(
         markets.map((m) =>
           api
             .wtlStores(m)
             .then((r) => ({ m, r }))
-            .catch(() => null)
+            .catch((e: unknown) => {
+              fouten.push(e);
+              return null;
+            })
         )
       );
       if (seq !== loadSeq.current) return; // a newer load is in flight or done
       const ok = per.filter(Boolean) as { m: StoreKey; r: WtlStoresResponse }[];
       if (ok.length === 0) {
         setWtlStores(null);
+        setStoresPartial(null);
+        // Geen enkele markt antwoordde: zeg WAT er mis is. isSessionExpired
+        // geeft de "ververs en log opnieuw in"-tekst; anders de melding van de
+        // server zelf, want die is al in mensentaal.
+        const e = fouten[0];
+        setStoresErr(
+          e instanceof Error
+            ? e.message
+            : "Could not load the competitor stores. Try reloading this page."
+        );
         return;
       }
+      setStoresErr(null);
+      setStoresPartial(
+        fouten.length > 0
+          ? `${fouten.length} of ${markets.length} markets did not answer — this list is incomplete.`
+          : null
+      );
       const byDomain = new Map<string, WtlStore & { _market: StoreKey; _also: StoreKey[] }>();
       for (const { m, r } of ok) {
         for (const st of r.stores ?? []) {
@@ -946,7 +983,9 @@ export function WhatToListWorkbench() {
           {moversLoading ? (
             <p className="text-[12px] text-text-faint">Checking competitor bestseller pages… (~10s)</p>
           ) : !movers ? (
-            <p className="text-[12px] text-text-faint">Couldn&apos;t check right now — try reloading this page.</p>
+            <p className="text-[12px] text-text-faint">
+              {moversErr ?? "Couldn't check right now — try reloading this page."}
+            </p>
           ) : movers.movers.length === 0 ? (
             <p className="text-[12px] text-text-faint">
               No new risers this week ({movers.checked} stores checked).
@@ -1331,8 +1370,11 @@ export function WhatToListWorkbench() {
           )}
           {classifyMsg && <p className="text-[11.5px] text-text-dim mb-3">{classifyMsg}</p>}
 
+          {storesPartial && <p className="text-[11.5px] text-amber-400 mb-2">{storesPartial}</p>}
           {storesLoading ? (
             <p className="text-[12px] text-text-faint">Loading stores…</p>
+          ) : storesErr ? (
+            <p className="text-[12px] text-amber-400">{storesErr}</p>
           ) : !wtlStores || wtlStores.stores.length === 0 ? (
             <p className="text-[12px] text-text-faint">No known competitor stores yet — add one below.</p>
           ) : (
