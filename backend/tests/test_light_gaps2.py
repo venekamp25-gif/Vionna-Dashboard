@@ -55,8 +55,14 @@ def test_a_store_that_does_not_answer_is_unknown_not_empty(api, monkeypatch):
     monkeypatch.setattr(server, '_light_products_all', products)
     real = threading.Thread.join
     monkeypatch.setattr(threading.Thread, 'join', lambda self, t=None: real(self, 0.2 if t == 45 else t))
+    before = set(threading.enumerate())
     s = api('name_check', name='AMBIENTIFY Tavi', fresh=True)
     stop.set()
+    # The 'de' reader is still running and writes its catalog into
+    # server._LIGHT_CATALOG when it wakes up: let it finish HERE, or it lands in
+    # the next test's fresh catalog (CI run 47892533805: test_their_own_word_...).
+    for t in set(threading.enumerate()) - before:
+        real(t, 5)
     assert s['stores']['de']['status'] == 'unknown' and 'no answer' in s['unreadable']['de']
 
 
