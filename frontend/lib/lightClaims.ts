@@ -60,6 +60,13 @@ export function claimLabel(code: string): string {
     return NOT_WORDS[c] ?? `not ${claimLabel(c)}`;
   }
   if (WORDS[code]) return WORDS[code];
+  // A run time or charge time: "dur:3mo" = 3 months, "dur:8h" = 8 hours.
+  const d = /^dur:([\d.]+)(h|d|w|mo)$/.exec(code);
+  if (d) {
+    const [, value, unit] = d;
+    const word = ({ h: "hour", d: "day", w: "week", mo: "month" } as Record<string, string>)[unit];
+    return `${value} ${word}${value === "1" ? "" : "s"}`;
+  }
   const m = /^(ip|energy|lm|w|k|v)([\d.]+|[a-g]\+*)$/i.exec(code);
   if (m) {
     const [, unit, value] = m;
