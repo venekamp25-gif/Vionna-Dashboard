@@ -153,10 +153,19 @@ SWATCH_ONLY = ['or', 'vin', 'sten', 'kivi', 'pierre', 'malva',
 
 
 def test_the_escape_hatch_holds_exactly_these_words():
-    treffers = sorted(w for w in SWATCH_ONLY
-                      if server._CUTLINE_SWATCH_ONLY_WORD.match(w))
-    assert treffers == sorted(SWATCH_ONLY), 'een woord is uit de lijst gevallen'
-    # en niets anders: geen sluipend verbreed patroon
+    """Het patroon zelf uitgelezen, niet alleen bevraagd.
+
+    Een test die per woord uit SWATCH_ONLY vraagt "matcht dit?" bewijst niets
+    over wat er NOG in het patroon zit: krimpt de lijst in de test, dan blijft
+    hij groen. Een mutatieronde op 9 dec liet precies dat zien. Daarom wordt het
+    patroon hier uit elkaar gehaald en letterlijk vergeleken.
+    """
+    in_patroon = sorted(
+        server._CUTLINE_SWATCH_ONLY_WORD.pattern.strip('^$()').split('|'))
+    assert in_patroon == sorted(SWATCH_ONLY), (
+        f'het ontsnappingsluik bevat nu {in_patroon}, de test verwacht '
+        f'{sorted(SWATCH_ONLY)}. Een woord toevoegen hoort met de reden erbij '
+        f'in server.py.')
     for vreemd in ('rust', 'sauge', 'blush', 'navy', 'tote', 'kjole', 'orange',
                    'vinrod', 'stribetkjole', 'pierrecardin', ''):
         assert not server._CUTLINE_SWATCH_ONLY_WORD.match(vreemd), vreemd
@@ -190,6 +199,91 @@ def test_the_escape_hatch_is_matched_per_token(waarde, verwacht):
     assert server._cutline_suspect(waarde) == verwacht
 
 
+def _hele_labels():
+    """Elk label dat translateColor als HEEL antwoord kan teruggeven.
+
+    Stap 1 en 2 van translateColor (colors.ts regel 227) kijken in
+    COLOR_TRANSLATIONS en in EXTRA_COLOR. Alleen de eerste tabel toetsen was de
+    fout van 9 dec: het gat leek 43 labels, maar met EXTRA_COLOR erbij is het
+    124. PATTERN zit hier NIET in, want die waarden komen nooit alleen -- zie
+    _samengestelde_labels.
+    """
+    return sorted(set(_labels_uit('COLOR_TRANSLATIONS')
+                      + _labels_uit('EXTRA_COLOR')))
+
+
+def _samengestelde_labels():
+    """De labels die translateColor zelf SAMENSTELT: kleur + patroonwoord.
+
+    Stap 3 (colors.ts regel 249) plakt een waarde uit de PATTERN-tabel achter
+    een kleur: "Sort Blonde", "Noir Dentelle", "Musta Pitsi", "Noir a Pois".
+    Dit is de vorm die niemand had getoetst, en waarop het predikaat 121 van de
+    200 combinaties bijna zeker fout noemde.
+    """
+    uit = []
+    for kleur in ('Sort', 'Noir', 'Musta'):
+        for patroon in sorted(set(_labels_uit('PATTERN'))):
+            uit.append('%s %s' % (kleur, patroon))
+    return uit
+
+
+def test_the_gate_never_refuses_a_whole_label_the_dashboard_can_write():
+    """Nu over BEIDE hele-label-tabellen, niet alleen de eerste."""
+    pool = {server._deaccent(n) for n in (server._name_pool_names() or [])}
+    labels = _hele_labels()
+    # De waarde van dit net zit in de BREEDTE van zijn populatie. Een
+    # mutatieronde op 9 dec liet zien dat de oogst stil kon versmallen naar een
+    # enkele tabel zonder dat iets klaagde -- precies de fout die deze commit
+    # repareert. Daarom staan hier twee labels die ALLEEN in EXTRA_COLOR
+    # bestaan: komt de oogst daar niet meer, dan valt deze test om.
+    assert len(labels) > 200, f'maar {len(labels)} labels geoogst -- oogst stuk?'
+    for ijkpunt in ('Abrikos', 'Pudderrosa'):
+        assert ijkpunt in labels, (
+            f'{ijkpunt!r} komt uit EXTRA_COLOR en zit niet in de oogst -- dit '
+            f'net meet dan maar een deel van wat het dashboard schrijft')
+    fout = [(lab, server._cutline_suspect(lab, pool)) for lab in labels
+            if server._cutline_suspect(lab, pool) in server._CUTLINE_NEAR_CERTAIN]
+    assert not fout, (
+        f"deze labels schrijft het dashboard zelf, maar de poort zou ze "
+        f"weigeren: {fout}")
+
+
+def test_the_gate_never_refuses_a_label_the_dashboard_composes():
+    """Het net dat op 9 dec 121 fouten vond.
+
+    "Blanc casse", "Bleu poudre" en "Vert armee" misten in
+    _CUTLINE_POST_MODIFIER; elke kleur-plus-patroon-combinatie miste in
+    _CUTLINE_PATTERN_WORD. Allemaal labels die het dashboard zelf maakt, en de
+    publiceerpoort zou ze alle 121 hebben geweigerd.
+    """
+    pool = {server._deaccent(n) for n in (server._name_pool_names() or [])}
+    labels = _samengestelde_labels()
+    assert len(labels) > 100, f'maar {len(labels)} combinaties -- oogst stuk?'
+    for ijkpunt in ('Sort Blonde', 'Noir Dentelle', 'Musta Pitsi'):
+        assert ijkpunt in labels, (
+            f'{ijkpunt!r} zit niet in de oogst -- dit net meet dan niet meer de '
+            f'vorm die op 9 dec 121 valse weigeringen gaf')
+    fout = [(lab, server._cutline_suspect(lab, pool)) for lab in labels
+            if server._cutline_suspect(lab, pool) in server._CUTLINE_NEAR_CERTAIN]
+    assert not fout, (
+        f"deze labels stelt het dashboard zelf samen, maar de poort zou ze "
+        f"weigeren: {fout[:12]} ({len(fout)} in totaal)")
+
+
+@pytest.mark.parametrize('waarde,verwacht', [
+    # een patroonwoord ALLEEN noemt een materiaal in plaats van een kleur en
+    # blijft dus een vraag -- het excuus geldt alleen als staart achter een kleur
+    ('Satin', 'type_noun'),
+    ('Dentelle', 'no_colour'),
+    # en de poort blijft bijten op echte schade
+    ('Rose Cuir', 'trailing_noun'),
+    ('Navy Tote', 'trailing_noun'),
+    ('Marine Taske', 'type_noun'),
+])
+def test_a_pattern_word_is_only_excused_as_a_tail(waarde, verwacht):
+    assert server._cutline_suspect(waarde) == verwacht
+
+
 @pytest.mark.parametrize('val', ECHTE_KLEUREN)
 def test_a_real_swatch_label_is_left_alone(val):
     assert server._cutline_suspect(val) is None, (
@@ -214,15 +308,27 @@ def _dashboard_labels():
     de schrijver al kende. Mijn eerste schatting van de valse-trefferkans was
     3 op 65; tegen deze lijst gemeten was het 45 op 131.
     """
+    return _labels_uit('COLOR_TRANSLATIONS')
+
+
+def _colors_ts():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    src = open(os.path.join(root, 'frontend', 'lib', 'colors.ts'),
-               encoding='utf-8').read()
+    return open(os.path.join(root, 'frontend', 'lib', 'colors.ts'),
+                encoding='utf-8').read()
+
+
+def _labels_uit(tabel):
+    """De labels uit EEN tabel in colors.ts, alle drie de talen."""
+    src = _colors_ts()
+    i = src.index(tabel)
+    blok = src[i:src.index('\n};', i)]
     labels = []
     for taal in ('dk', 'fr', 'fi'):
-        m = re.search(r'\b%s:\s*\{(.*?)\n  \},' % taal, src, re.S)
-        assert m, f'taalblok {taal} niet gevonden in colors.ts'
+        m = re.search(r'\b%s:\s*\{(.*?)\n  \},' % taal, blok, re.S)
+        assert m, f'taalblok {taal} niet gevonden in {tabel}'
         labels += [lab for _eng, lab in
                    re.findall(r'"([^"]+)":\s*"([^"]+)"', m.group(1))]
+    assert labels, f'{tabel} leverde niets op -- is colors.ts verbouwd?'
     assert len(labels) > 100, f'maar {len(labels)} labels gevonden -- parser stuk?'
     return sorted(set(labels))
 
@@ -250,11 +356,11 @@ def test_no_label_the_dashboard_writes_is_called_near_certain_damage():
 # de scan stelt een vraag over een goed label, en _strip_color_kws laat datzelfde
 # kleurwoord in de GEDEELDE productcopy staan -- waar het fout is op elke andere
 # kleurvariant. Dat laatste is de hardste regel van dit project.
-LABELS_NOG_ONBEKEND = 0
+LABELS_NOG_ONBEKEND = 81
 
 
 def test_the_gap_between_the_two_colour_vocabularies_does_not_grow():
-    labels = _dashboard_labels()
+    labels = _hele_labels()
     onbekend = [lab for lab in labels
                 if server._cutline_suspect(lab) == 'no_colour']
     assert len(onbekend) <= LABELS_NOG_ONBEKEND, (

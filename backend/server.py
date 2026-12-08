@@ -5471,7 +5471,38 @@ _CUTLINE_SPLIT = re.compile(r'[\s\-_/]+')
 # last-word rule below would call every one of those four an invented label --
 # measured against all 141 labels in that file.
 _CUTLINE_POST_MODIFIER = re.compile(
-    r'^(clair|claire|fonce|foncee|vif|vive|pale|foret)$', re.I)
+    r'^(clair|claire|fonce|foncee|vif|vive|pale|foret'
+    # 9 dec 2026: deze vier stonden er niet in, en daardoor noemde het
+    # predikaat "Bleu poudre", "Rose poudre", "Blanc casse", "Vert armee" en
+    # "Gris Ardoise" bijna zeker fout. Het zijn labels die de modifier-motor in
+    # colors.ts (regel 142-220) zelf samenstelt.
+    r'|poudre|poudree|casse|cassee|armee|ardoise)$', re.I)
+
+# Patroon- en finishwoorden die colors.ts ACHTER een kleur plakt. translateColor
+# (frontend/lib/colors.ts, stap 3) maakt labels als "Sort Blonde", "Noir
+# Dentelle", "Musta Pitsi" en "Noir a Pois": een kleur plus een woord uit de
+# PATTERN-tabel. Zonder deze set noemde het predikaat 121 van die 200
+# combinaties bijna zeker fout -- gemeten, en de reden dat deze set bestaat.
+#
+# Alleen geldig als STAART (en als excuus voor een materiaalwoord dat ook in
+# _HANDLE_NOISE_WORDS staat, zoals satin of velours): een staaltje dat ALLEEN
+# "Dentelle" of "Satin" heet noemt een materiaal in plaats van een kleur, en dat
+# blijft een vraag. Ze horen ook niet in _COLOR_WORDS: elke kleurvariant van een
+# kanten jurk is van kant, dus "dentelle robe" is een GELDIG gedeeld zoekwoord
+# dat _strip_color_kws niet mag weggooien.
+_CUTLINE_PATTERN_WORD = {
+    "animal", "blonde", "carreaux", "check", "checked", "checks",
+    "dentelle", "dot", "dots", "dye", "dyreprint", "elainkuosi",
+    "fines", "flower", "flowers", "gingham", "glimmer", "glitter",
+    "imprime", "kaarmekuosi", "kimallus", "kuosi", "lace", "liituraita",
+    "liukuvari", "metallinen", "metallise", "nalestribet", "ombre", "paillete",
+    "painettu", "pilkullinen", "pinstripe", "pinstriped", "pitsi", "plaid",
+    "pois", "polka", "polkadot", "prikket", "print", "printed",
+    "python", "rayures", "ruudullinen", "sametti", "satiini", "satin",
+    "satine", "seepra", "shimmer", "slangeprint", "snake", "sparkle",
+    "sparkly", "stripe", "striped", "stripes", "ternet", "tie",
+    "velour", "velours", "velvet", "vichy", "zebra", "zebre",
+}
 
 # Words that count as a colour INSIDE a swatch label while staying out of
 # _COLOR_WORDS -- the deliberate escape hatch, and the reason each one is here:
@@ -5491,15 +5522,21 @@ _CUTLINE_POST_MODIFIER = re.compile(
 #                Malin. A style called Malva would hand `malva-mekko` to
 #                _derive_color_from_handle, which would put the product NAME on
 #                the swatch: the 22 June 2026 bug exactly.
-#   stribet,     "striped" in Danish, French and Finnish. A stripe is a PATTERN,
-#   raye,        so deriving it from a handle invents a colour (the real one is
-#   raidallinen  sort/hvid). And unlike a colour it belongs in the SHARED copy:
-#                every colour variant of a striped product is striped, so
-#                "stribet kjole" and "pantalon raye" are valid keywords that
-#                _strip_color_kws must not cut. That is why these three are NOT
-#                with floral/blomstret/kukkakuvio in _COLOR_WORDS, even though
-#                those are patterns too: a floral swatch distinguishes variants,
-#                a stripe usually does not.
+#   stribet,     "striped" in Danish, French and Finnish. Pattern words, and
+#   raye,        COLOR_TRANSLATIONS writes these three as a WHOLE label (key
+#   raidallinen  "stripe"), so they have to read as a colour on their own --
+#                unlike dentelle/satin/pitsi, which colors.ts only ever appends
+#                to a colour and which _CUTLINE_PATTERN_WORD covers. They stay
+#                out of _COLOR_WORDS because every colour variant of a striped
+#                product is striped: "stribet kjole" and "pantalon raye" are
+#                valid SHARED keywords that _strip_color_kws must not cut, and a
+#                handle ending in -stribet would invent a colour (the real one
+#                is sort/hvid).
+#                Noted, not fixed: floral, fleuri, blomstret, kukkakuvio,
+#                leopard, panter and metallic sit in _COLOR_WORDS, where that
+#                same argument says they do not belong. They are load-bearing
+#                there today (they make "Petrol Blomstret" read as a colour), so
+#                moving them needs its own measurement.
 #
 # Matched per TOKEN, not on the whole label, so "Or Rose" and "Sort Stribet"
 # read as colours while "Stribet Kjole" and "Pierre Sac" still do not.
@@ -5535,7 +5572,8 @@ def _cutline_suspect(cutline, names=None):
                        certain: that list exists precisely because those words
                        are not colours.
     'trailing_noun' -- two or more words, an EARLIER one is a colour and the
-                       last one is neither a colour nor a post-modifier:
+                       last one is neither a colour, a post-modifier, nor a
+                       pattern word colors.ts appends:
                        "Navy Tote", "Rose Clutch", "Rose Cuir". This is the
                        8 Dec 2026 shape, where _is_color_kw said yes to the
                        joined string because ANY word in it was a colour.
@@ -5562,7 +5600,14 @@ def _cutline_suspect(cutline, names=None):
     toks = [t for t in _CUTLINE_SPLIT.split(val) if t]
     if not toks:
         return None
-    if any(_HANDLE_NOISE_WORDS.match(_deaccent(t)) for t in toks):
+    _kleur_erin = any(_cutline_is_colour_word(t) for t in toks)
+    if any(_HANDLE_NOISE_WORDS.match(_deaccent(t))
+           # een materiaalwoord dat colors.ts zelf achter een kleur plakt
+           # ("Noir Satin", "Sort Velour") is een geldig label; alleen staat
+           # satin/velour ook in _HANDLE_NOISE_WORDS. Excuus alleen als er ook
+           # echt een kleur in staat -- "Satin" alleen blijft een vraag.
+           and not (_kleur_erin and _deaccent(t) in _CUTLINE_PATTERN_WORD)
+           for t in toks):
         return 'type_noun'
     if (names and not any(_cutline_is_colour_word(t) for t in toks)
             and _deaccent(val) in names):
@@ -5570,7 +5615,8 @@ def _cutline_suspect(cutline, names=None):
     if (len(toks) >= 2
             and any(_cutline_is_colour_word(t) for t in toks[:-1])
             and not _cutline_is_colour_word(toks[-1])
-            and not _CUTLINE_POST_MODIFIER.match(_deaccent(toks[-1]))):
+            and not _CUTLINE_POST_MODIFIER.match(_deaccent(toks[-1]))
+            and _deaccent(toks[-1]) not in _CUTLINE_PATTERN_WORD):
         return 'trailing_noun'
     if not any(_cutline_is_colour_word(t) for t in toks):
         return 'no_colour'
