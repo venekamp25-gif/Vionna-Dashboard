@@ -37,17 +37,28 @@ TYPE_NOUN = [
     'Navy Bag', 'Rose Robe', 'Noir Sacoche', 'Blue Dress', 'Vert Veste',
     'Musta Laukku', 'Handtasche', 'Sommer', 'Sac', 'Taske',
     'Default Title', 'Product', 'Kopie', 'Copy',
+    # Sinds 9 dec: tote, clutch en cuir stonden niet in _HANDLE_NOISE_WORDS,
+    # terwijl ze de ENIGE drie staartwoorden in de schadevoorbeelden van deze
+    # repo waren. Nu ze er wel in staan, wordt "Navy Tote" geweigerd op een
+    # BEKEND producttype-woord in plaats van op "dat laatste woord ken ik niet".
+    'Navy Tote', 'Rose Clutch', 'Rose Cuir', 'Tote', 'Clutch',
 ]
 
-# De schadeklasse van 8 december: een EERDER woord is een kleur en het laatste
-# niet. Deze drie woorden staan niet in _HANDLE_NOISE_WORDS, dus alleen deze
-# regel vangt ze.
-TRAILING_NOUN = ['Navy Tote', 'Rose Clutch', 'Rose Cuir']
+# De 8-december-vorm: een EERDER woord is een kleur en het laatste staat in geen
+# van onze lijsten. Let op WAT er in deze groep zit -- dit is met opzet een
+# gemengde lijst, want dat is de hele waarheid over deze laag:
+#   schade        'Navy Hoodie', 'Noir Blazer'   (producttype dat wij niet kennen)
+#   echte kleur   'Bleu ciel', 'Gris perle'      (gewone Franse kleurnaam)
+# Niet van elkaar te onderscheiden, want de laag zegt alleen "dit woord ken ik
+# niet". Daarom stelt de LEESRONDE hier een vraag en WEIGERT de publiceerpoort
+# hier niet -- zie _CUTLINE_REFUSE in server.py en de test hieronder.
+TRAILING_NOUN = ['Navy Hoodie', 'Noir Blazer', 'Rose Cardigan',
+                 'Bleu ciel', 'Gris perle', 'Vert bouteille', 'Rouge brique']
 
 # Zwakste signaal: geen enkel woord erin is een kleur. Dit kan een verzonnen
 # label zijn OF een echte kleur die _COLOR_WORDS niet kent, dus het rapport
 # houdt deze groep apart.
-NO_COLOUR = ['Margaux', 'Tote', 'Clutch', '53cm', 'Aline']
+NO_COLOUR = ['Margaux', '53cm', 'Aline']
 
 # Echte swatch-labels uit de drie winkels: één woord, twee woorden, en een
 # kleur + patroon ("Petrol Blomstret"). Deze mogen NOOIT vallen.
@@ -78,6 +89,39 @@ def test_a_product_type_noun_on_a_swatch_is_near_certain_damage(val):
 @pytest.mark.parametrize('val', TRAILING_NOUN)
 def test_a_colour_word_may_not_vouch_for_the_noun_behind_it(val):
     assert server._cutline_suspect(val) == 'trailing_noun'
+
+
+def test_the_gate_refuses_only_what_it_can_point_at():
+    """De publiceerpoort mag niet weigeren op een gevolgtrekking uit afwezigheid.
+
+    'trailing_noun' zegt: een eerder woord is een kleur en het laatste staat in
+    geen van onze lijsten. Dat is geen bewijs van schade -- op 9 dec 2026 gemeten
+    weigerde die laag 9 van 16 gewone tweewoordige kleurnamen ("Bleu ciel",
+    "Rouge brique", "Gris perle"). Een publiceerpoort die daarop 400 antwoordt,
+    blokkeert correct werk; dezelfde regel als bij een 429 of een lege API.
+
+    De poort weigert dus alleen waar hij naar kan WIJZEN: een bekend
+    producttype-woord of een naam uit de productnamenpool. De leesronde en de
+    twee plekken die alleen waarschuwen houden alle drie de lagen.
+    """
+    assert server._CUTLINE_REFUSE == ('type_noun', 'product_name')
+    assert 'trailing_noun' not in server._CUTLINE_REFUSE, (
+        'trailing_noun is een vraag, geen weigergrond -- zie de docstring')
+    assert 'trailing_noun' in server._CUTLINE_NEAR_CERTAIN, (
+        'de LEESRONDE moet deze laag juist wel apart melden')
+    # en de redenlijst van de poort dekt precies zijn weigergronden
+    assert set(server._CUTLINE_REFUSAL) == set(server._CUTLINE_REFUSE)
+
+
+@pytest.mark.parametrize('val', TRAILING_NOUN)
+def test_the_gate_lets_a_trailing_noun_label_through(val):
+    """Zowel de schade als de echte kleur in die gemengde groep gaat erdoor.
+
+    Dat is met opzet: het alternatief is "Bleu ciel" weigeren, en een geweigerde
+    publicatie is schade van zichzelf. De leesronde pakt deze groep op.
+    """
+    assert server._guard_cutline(val) is None, (
+        f'{val!r} wordt geweigerd, maar deze laag is een vraag')
 
 
 @pytest.mark.parametrize('val', NO_COLOUR)
@@ -138,10 +182,151 @@ def test_a_pool_name_that_is_also_a_colour_stays_a_good_swatch(val):
 @pytest.mark.parametrize('val', ['Or', 'Vin'])
 def test_the_two_labels_too_ambiguous_to_strip_are_still_colours(val):
     """_COLOR_WORDS laat "or" (goud) en "vin" (wijn) er met opzet uit: als los
-    woord in een zin zijn ze geen kleur, dus _strip_color_kws zou halve zinnen
-    uit de gedeelde copy snijden. Als HEEL swatch-label zijn ze wel een kleur,
-    en colors.ts schrijft ze ook zo."""
+    woord in een zin zijn ze geen kleur, dus _strip_color_kws zou echte
+    zoekwoorden uit de gedeelde copy snijden. Als swatch-label zijn ze wel een
+    kleur, en colors.ts schrijft ze ook zo."""
     assert server._cutline_suspect(val) is None
+
+
+# Het ontsnappingsluik zelf vastgezet. Zonder dit net is het de makkelijke
+# uitweg: wie een nieuw label niet in _COLOR_WORDS wil zetten, zet het hier en
+# de ratel hierboven blijft op 0 staan. Een woord toevoegen hoort dus deze lijst
+# EN deze test te veranderen, met de reden erbij in server.py.
+SWATCH_ONLY = ['or', 'vin', 'sten', 'kivi', 'pierre', 'malva',
+               'stribet', 'raye', 'raidallinen']
+
+
+def test_the_escape_hatch_holds_exactly_these_words():
+    """Het patroon zelf uitgelezen, niet alleen bevraagd.
+
+    Een test die per woord uit SWATCH_ONLY vraagt "matcht dit?" bewijst niets
+    over wat er NOG in het patroon zit: krimpt de lijst in de test, dan blijft
+    hij groen. Een mutatieronde op 9 dec liet precies dat zien. Daarom wordt het
+    patroon hier uit elkaar gehaald en letterlijk vergeleken.
+    """
+    in_patroon = sorted(
+        server._CUTLINE_SWATCH_ONLY_WORD.pattern.strip('^$()').split('|'))
+    assert in_patroon == sorted(SWATCH_ONLY), (
+        f'het ontsnappingsluik bevat nu {in_patroon}, de test verwacht '
+        f'{sorted(SWATCH_ONLY)}. Een woord toevoegen hoort met de reden erbij '
+        f'in server.py.')
+    for vreemd in ('rust', 'sauge', 'blush', 'navy', 'tote', 'kjole', 'orange',
+                   'vinrod', 'stribetkjole', 'pierrecardin', ''):
+        assert not server._CUTLINE_SWATCH_ONLY_WORD.match(vreemd), vreemd
+
+
+@pytest.mark.parametrize('woord', SWATCH_ONLY)
+def test_an_escape_hatch_word_is_not_a_colour_keyword(woord):
+    """Dit is waarom ze hier staan en niet in _COLOR_WORDS.
+
+    Zouden ze in _COLOR_WORDS staan, dan gooide _strip_color_kws echte
+    zoekwoorden uit de GEDEELDE copy ("stribet kjole", "collier pierre
+    naturelle") en verzon _derive_color_from_handle een kleur uit een handle die
+    op zo'n woord eindigt.
+    """
+    assert not server._is_color_kw(woord), (
+        f'{woord!r} staat nu in _COLOR_WORDS -- dan hoort hij uit het '
+        f'ontsnappingsluik, niet erin')
+    assert server._cutline_suspect(woord) is None, (
+        f'{woord!r} wordt niet meer als staaltje-kleur herkend')
+
+
+@pytest.mark.parametrize('waarde,verwacht', [
+    ('Stribet', None),             # heel het staaltje: een geldig patroonlabel
+    ('Sort Stribet', None),        # kleur + patroon: ook goed
+    ('Or Rose', None),             # rosegoud
+    ('Stribet Kjole', 'type_noun'),   # producttype erachter: nog steeds schade
+    ('Pierre Sac', 'type_noun'),
+    ('Navy Stribet', None),
+])
+def test_the_escape_hatch_is_matched_per_token(waarde, verwacht):
+    assert server._cutline_suspect(waarde) == verwacht
+
+
+def _hele_labels():
+    """Elk label dat translateColor als HEEL antwoord kan teruggeven.
+
+    Stap 1 en 2 van translateColor (colors.ts regel 227) kijken in
+    COLOR_TRANSLATIONS en in EXTRA_COLOR. Alleen de eerste tabel toetsen was de
+    fout van 9 dec: het gat leek 43 labels, maar met EXTRA_COLOR erbij is het
+    124. PATTERN zit hier NIET in, want die waarden komen nooit alleen -- zie
+    _samengestelde_labels.
+    """
+    return sorted(set(_labels_uit('COLOR_TRANSLATIONS')
+                      + _labels_uit('EXTRA_COLOR')))
+
+
+def _samengestelde_labels():
+    """De labels die translateColor zelf SAMENSTELT: kleur + patroonwoord.
+
+    Stap 3 (colors.ts regel 249) plakt een waarde uit de PATTERN-tabel achter
+    een kleur: "Sort Blonde", "Noir Dentelle", "Musta Pitsi", "Noir a Pois".
+    Dit is de vorm die niemand had getoetst, en waarop het predikaat 121 van de
+    200 combinaties bijna zeker fout noemde.
+    """
+    uit = []
+    for kleur in ('Sort', 'Noir', 'Musta'):
+        for patroon in sorted(set(_labels_uit('PATTERN'))):
+            uit.append('%s %s' % (kleur, patroon))
+    return uit
+
+
+def test_the_gate_never_refuses_a_whole_label_the_dashboard_can_write():
+    """Nu over BEIDE hele-label-tabellen, niet alleen de eerste."""
+    pool = {server._deaccent(n) for n in (server._name_pool_names() or [])}
+    labels = _hele_labels()
+    # De waarde van dit net zit in de BREEDTE van zijn populatie. Een
+    # mutatieronde op 9 dec liet zien dat de oogst stil kon versmallen naar een
+    # enkele tabel zonder dat iets klaagde -- precies de fout die deze commit
+    # repareert. Daarom staan hier twee labels die ALLEEN in EXTRA_COLOR
+    # bestaan: komt de oogst daar niet meer, dan valt deze test om.
+    assert len(labels) > 200, f'maar {len(labels)} labels geoogst -- oogst stuk?'
+    for ijkpunt in ('Abrikos', 'Pudderrosa'):
+        assert ijkpunt in labels, (
+            f'{ijkpunt!r} komt uit EXTRA_COLOR en zit niet in de oogst -- dit '
+            f'net meet dan maar een deel van wat het dashboard schrijft')
+    fout = [(lab, server._cutline_suspect(lab, pool)) for lab in labels
+            if server._cutline_suspect(lab, pool) in server._CUTLINE_NEAR_CERTAIN]
+    assert not fout, (
+        f"deze labels schrijft het dashboard zelf, maar de poort zou ze "
+        f"weigeren: {fout}")
+
+
+def test_the_gate_never_refuses_a_label_the_dashboard_composes():
+    """Het net dat op 9 dec 121 fouten vond.
+
+    "Blanc casse", "Bleu poudre" en "Vert armee" misten in
+    _CUTLINE_POST_MODIFIER; elke kleur-plus-patroon-combinatie miste in
+    _CUTLINE_PATTERN_WORD. Allemaal labels die het dashboard zelf maakt, en de
+    publiceerpoort zou ze alle 121 hebben geweigerd.
+    """
+    pool = {server._deaccent(n) for n in (server._name_pool_names() or [])}
+    labels = _samengestelde_labels()
+    assert len(labels) > 100, f'maar {len(labels)} combinaties -- oogst stuk?'
+    for ijkpunt in ('Sort Blonde', 'Noir Dentelle', 'Musta Pitsi'):
+        assert ijkpunt in labels, (
+            f'{ijkpunt!r} zit niet in de oogst -- dit net meet dan niet meer de '
+            f'vorm die op 9 dec 121 valse weigeringen gaf')
+    fout = [(lab, server._cutline_suspect(lab, pool)) for lab in labels
+            if server._cutline_suspect(lab, pool) in server._CUTLINE_NEAR_CERTAIN]
+    assert not fout, (
+        f"deze labels stelt het dashboard zelf samen, maar de poort zou ze "
+        f"weigeren: {fout[:12]} ({len(fout)} in totaal)")
+
+
+@pytest.mark.parametrize('waarde,verwacht', [
+    # een patroonwoord ALLEEN noemt een materiaal in plaats van een kleur en
+    # blijft dus een vraag -- het excuus geldt alleen als staart achter een kleur
+    ('Satin', 'type_noun'),
+    ('Dentelle', 'no_colour'),
+    # en de poort blijft bijten op echte schade -- sinds 9 dec via een BEKEND
+    # producttype-woord, niet via "dat laatste woord ken ik niet"
+    ('Rose Cuir', 'type_noun'),
+    ('Navy Tote', 'type_noun'),
+    ('Marine Taske', 'type_noun'),
+])
+def test_a_pattern_word_is_only_excused_as_a_tail(waarde, verwacht):
+    assert server._cutline_suspect(waarde) == verwacht
 
 
 @pytest.mark.parametrize('val', ECHTE_KLEUREN)
@@ -168,15 +353,27 @@ def _dashboard_labels():
     de schrijver al kende. Mijn eerste schatting van de valse-trefferkans was
     3 op 65; tegen deze lijst gemeten was het 45 op 131.
     """
+    return _labels_uit('COLOR_TRANSLATIONS')
+
+
+def _colors_ts():
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    src = open(os.path.join(root, 'frontend', 'lib', 'colors.ts'),
-               encoding='utf-8').read()
+    return open(os.path.join(root, 'frontend', 'lib', 'colors.ts'),
+                encoding='utf-8').read()
+
+
+def _labels_uit(tabel):
+    """De labels uit EEN tabel in colors.ts, alle drie de talen."""
+    src = _colors_ts()
+    i = src.index(tabel)
+    blok = src[i:src.index('\n};', i)]
     labels = []
     for taal in ('dk', 'fr', 'fi'):
-        m = re.search(r'\b%s:\s*\{(.*?)\n  \},' % taal, src, re.S)
-        assert m, f'taalblok {taal} niet gevonden in colors.ts'
+        m = re.search(r'\b%s:\s*\{(.*?)\n  \},' % taal, blok, re.S)
+        assert m, f'taalblok {taal} niet gevonden in {tabel}'
         labels += [lab for _eng, lab in
                    re.findall(r'"([^"]+)":\s*"([^"]+)"', m.group(1))]
+    assert labels, f'{tabel} leverde niets op -- is colors.ts verbouwd?'
     assert len(labels) > 100, f'maar {len(labels)} labels gevonden -- parser stuk?'
     return sorted(set(labels))
 
@@ -204,11 +401,11 @@ def test_no_label_the_dashboard_writes_is_called_near_certain_damage():
 # de scan stelt een vraag over een goed label, en _strip_color_kws laat datzelfde
 # kleurwoord in de GEDEELDE productcopy staan -- waar het fout is op elke andere
 # kleurvariant. Dat laatste is de hardste regel van dit project.
-LABELS_NOG_ONBEKEND = 41
+LABELS_NOG_ONBEKEND = 81
 
 
 def test_the_gap_between_the_two_colour_vocabularies_does_not_grow():
-    labels = _dashboard_labels()
+    labels = _hele_labels()
     onbekend = [lab for lab in labels
                 if server._cutline_suspect(lab) == 'no_colour']
     assert len(onbekend) <= LABELS_NOG_ONBEKEND, (

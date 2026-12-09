@@ -138,6 +138,45 @@ def test_plan_rename_rewrites_swatch_title_and_skus_but_never_the_url():
     assert not any('handle' in o for o in ren)
 
 
+def test_plan_warns_when_the_new_colour_label_is_not_a_colour():
+    """Het omdopen schrijft theme.cutline, dus het kan een verzonnen kleur maken.
+
+    Dit is het derde pad waarlangs een niet-kleur op een kleurstaaltje belandt
+    (de andere twee zijn `publish()` en `_publish_one_variant`, beide sinds
+    v1.341 achter `_guard_cutline`). Hier blokkeert het NIET: het plan wordt eerst
+    goedgekeurd en daarna in een lus toegepast, dus halverwege weigeren laat een
+    halve wijziging achter. De waarschuwing hoort op de planregel die venek leest
+    vóór hij goedkeurt.
+    """
+    st = _state()
+    rid = server._aq_rows(st['stores'])[1]['row_id']
+    plan = server._aq_plan(st, {'colours': [{'row_id': rid, 'action': 'rename',
+                                             'labels': {'dk': 'Handtasche', 'fr': 'Rose Sac'}}]})
+    ren = [o for o in plan['ops'] if o['op'] == 'rename']
+    assert len(ren) == 2
+    for o in ren:
+        assert 'WARNING' in o['text'], o['text']
+        assert 'does not read as a colour' in o['text'], o['text']
+        assert o['after'] in o['text']
+    # en het blokkeert niet: de omdoop-op staat er gewoon
+    assert {(o['store'], o['after']) for o in ren} == {('dk', 'Handtasche'), ('fr', 'Rose Sac')}
+
+
+def test_plan_stays_quiet_for_a_colour_it_does_not_know():
+    """Een onbekend woord is een vraag, geen waarschuwing.
+
+    'Sauge' (salie) staat in colors.ts maar niet in _COLOR_WORDS, dus het
+    predikaat noemt het 'no_colour'. Daar waarschuwen zou elke geldige
+    kleurwijziging van een uitroepteken voorzien.
+    """
+    st = _state()
+    rid = server._aq_rows(st['stores'])[1]['row_id']
+    plan = server._aq_plan(st, {'colours': [{'row_id': rid, 'action': 'rename',
+                                             'labels': {'dk': 'Rosa', 'fr': 'Sauge'}}]})
+    ren = [o for o in plan['ops'] if o['op'] == 'rename']
+    assert ren and not any('WARNING' in o['text'] for o in ren), [o['text'] for o in ren]
+
+
 def test_plan_drops_a_colour_to_draft_and_warns_when_a_shop_would_be_empty():
     st = _state()
     rows = server._aq_rows(st['stores'])

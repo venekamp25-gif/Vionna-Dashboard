@@ -1553,6 +1553,11 @@ def verify_products():
         return jsonify({'products': []})
 
     out = []
+    # Eenmalig per verzoek, niet per product: zonder de namenpool zou een
+    # staaltje met de EIGEN productnaam erop (de schade van 22 juni, "Aline")
+    # niet opvallen. Lukt het lezen niet, dan valt alleen die vorm weg -- de
+    # publiceerpoort en de leesronde dekken hem dan nog.
+    _cut_pool = {_deaccent(n) for n in (_name_pool_names() or [])}
     # GraphQL nodes() caps at ~250; chunk to be safe
     for i in range(0, len(gids), 100):
         chunk = gids[i:i + 100]
@@ -1586,6 +1591,14 @@ def verify_products():
                 issues.append({'level': 'fail', 'msg': 'No images attached'})
             if not cutline_val.strip():
                 issues.append({'level': 'warn', 'msg': 'No cutline (colour swatch)'})
+            elif _cutline_suspect(cutline_val, _cut_pool) in _CUTLINE_NEAR_CERTAIN:
+                # Bestaande schade laten opvallen zonder dat iemand de leesronde
+                # start: dit is dezelfde toets als de publiceerpoort, maar hier
+                # alleen als MELDING -- een waarschuwing mag nooit een publicatie
+                # of een overzicht blokkeren.
+                issues.append({'level': 'warn',
+                               'msg': f'Cutline {cutline_val.strip()!r} does not read as a '
+                                      f'colour (check the product photos)'})
             if not siblings_v.strip():
                 issues.append({'level': 'warn', 'msg': 'Siblings link missing'})
             # onlyPublished:false (above) counts channels the product is ASSIGNED to, even
@@ -1940,6 +1953,13 @@ _HANDLE_NOISE_WORDS = re.compile(
     r'sac|sacoche|lunettes|robe|echarpe|foulard|chaussures|bottes|ceinture|'
     r'chapeau|veste|manteau|pantalon|jupe|chemisier|chemise|pull|'
     r'handbag|bag|purse|sunglasses|glasses|scarf|shoes|boots|belt|hat|trousers|'
+    # 9 dec 2026: tote, clutch en cuir waren de ENIGE drie staartwoorden in de
+    # schadevoorbeelden van deze repo die niet in deze lijst stonden -- gemeten
+    # over _FLAGGED_FIXES en de testcorpora. Ze horen hier op eigen kracht: deze
+    # lijst bestaat voor woorden die geen kleur zijn. Daardoor kan de
+    # publiceerpoort "Navy Tote" en "Rose Cuir" weigeren op een BEKEND
+    # producttype-woord in plaats van op "het laatste woord ken ik niet".
+    r'tote|clutch|cuir|'
     r'sweater|bandana|shawl|'
     r'taske|solbriller|kjole|toerklaede|sko|stoevler|baelte|jakke|frakke|'
     r'bukser|nederdel|skjorte|troeje|'
@@ -5458,19 +5478,82 @@ _CUTLINE_SPLIT = re.compile(r'[\s\-_/]+')
 # last-word rule below would call every one of those four an invented label --
 # measured against all 141 labels in that file.
 _CUTLINE_POST_MODIFIER = re.compile(
-    r'^(clair|claire|fonce|foncee|vif|vive|pale|foret)$', re.I)
+    r'^(clair|claire|fonce|foncee|vif|vive|pale|foret'
+    # 9 dec 2026: deze vier stonden er niet in, en daardoor noemde het
+    # predikaat "Bleu poudre", "Rose poudre", "Blanc casse", "Vert armee" en
+    # "Gris Ardoise" bijna zeker fout. Het zijn labels die de modifier-motor in
+    # colors.ts (regel 142-220) zelf samenstelt.
+    r'|poudre|poudree|casse|cassee|armee|ardoise)$', re.I)
 
-# Two swatch labels name a colour in a word too ambiguous to strip from running
-# text: French "or" (gold) and "vin" (wine) are ordinary words, which is why
-# _COLOR_WORDS leaves them out on purpose. As a whole SWATCH LABEL they are a
-# colour -- colors.ts writes both -- so the cutline check accepts them without
-# widening what _strip_color_kws cuts out of the shared copy.
-_CUTLINE_AMBIGUOUS_LABEL = re.compile(r'^(or|vin)$', re.I)
+# Patroon- en finishwoorden die colors.ts ACHTER een kleur plakt. translateColor
+# (frontend/lib/colors.ts, stap 3) maakt labels als "Sort Blonde", "Noir
+# Dentelle", "Musta Pitsi" en "Noir a Pois": een kleur plus een woord uit de
+# PATTERN-tabel. Zonder deze set noemde het predikaat 121 van die 200
+# combinaties bijna zeker fout -- gemeten, en de reden dat deze set bestaat.
+#
+# Alleen geldig als STAART (en als excuus voor een materiaalwoord dat ook in
+# _HANDLE_NOISE_WORDS staat, zoals satin of velours): een staaltje dat ALLEEN
+# "Dentelle" of "Satin" heet noemt een materiaal in plaats van een kleur, en dat
+# blijft een vraag. Ze horen ook niet in _COLOR_WORDS: elke kleurvariant van een
+# kanten jurk is van kant, dus "dentelle robe" is een GELDIG gedeeld zoekwoord
+# dat _strip_color_kws niet mag weggooien.
+_CUTLINE_PATTERN_WORD = {
+    "animal", "blonde", "carreaux", "check", "checked", "checks",
+    "dentelle", "dot", "dots", "dye", "dyreprint", "elainkuosi",
+    "fines", "flower", "flowers", "gingham", "glimmer", "glitter",
+    "imprime", "kaarmekuosi", "kimallus", "kuosi", "lace", "liituraita",
+    "liukuvari", "metallinen", "metallise", "nalestribet", "ombre", "paillete",
+    "painettu", "pilkullinen", "pinstripe", "pinstriped", "pitsi", "plaid",
+    "pois", "polka", "polkadot", "prikket", "print", "printed",
+    "python", "rayures", "ruudullinen", "sametti", "satiini", "satin",
+    "satine", "seepra", "shimmer", "slangeprint", "snake", "sparkle",
+    "sparkly", "stripe", "striped", "stripes", "ternet", "tie",
+    "velour", "velours", "velvet", "vichy", "zebra", "zebre",
+}
+
+# Words that count as a colour INSIDE a swatch label while staying out of
+# _COLOR_WORDS -- the deliberate escape hatch, and the reason each one is here:
+#
+#   or, vin      French "gold" and "wine", but also two of the commonest French
+#                words. "bijoux plaque or", "tache de vin": real keywords where
+#                the token is not the variant colour. _COLOR_WORDS has left them
+#                out from the start; gold is already in it as guld/gold/dore.
+#   sten, kivi   Danish and Finnish for "stone". Vionna sells accessories, and
+#                "oereringe med sten" / "kivi korvakorut" name the GEM, not the
+#                colour. A handle ending in -sten is as likely a stone product
+#                as a stone-coloured one.
+#   pierre       French "stone", and a very common first name (Pierre Cardin).
+#                "collier pierre naturelle" is a real keyword about material.
+#   malva        Finnish for mauve, but also a Nordic girl's name -- and this
+#                repo's own name pool already holds Malvina, Malina, Malena and
+#                Malin. A style called Malva would hand `malva-mekko` to
+#                _derive_color_from_handle, which would put the product NAME on
+#                the swatch: the 22 June 2026 bug exactly.
+#   stribet,     "striped" in Danish, French and Finnish. Pattern words, and
+#   raye,        COLOR_TRANSLATIONS writes these three as a WHOLE label (key
+#   raidallinen  "stripe"), so they have to read as a colour on their own --
+#                unlike dentelle/satin/pitsi, which colors.ts only ever appends
+#                to a colour and which _CUTLINE_PATTERN_WORD covers. They stay
+#                out of _COLOR_WORDS because every colour variant of a striped
+#                product is striped: "stribet kjole" and "pantalon raye" are
+#                valid SHARED keywords that _strip_color_kws must not cut, and a
+#                handle ending in -stribet would invent a colour (the real one
+#                is sort/hvid).
+#                Noted, not fixed: floral, fleuri, blomstret, kukkakuvio,
+#                leopard, panter and metallic sit in _COLOR_WORDS, where that
+#                same argument says they do not belong. They are load-bearing
+#                there today (they make "Petrol Blomstret" read as a colour), so
+#                moving them needs its own measurement.
+#
+# Matched per TOKEN, not on the whole label, so "Or Rose" and "Sort Stribet"
+# read as colours while "Stribet Kjole" and "Pierre Sac" still do not.
+_CUTLINE_SWATCH_ONLY_WORD = re.compile(
+    r'^(or|vin|sten|kivi|pierre|malva|stribet|raye|raidallinen)$', re.I)
 
 
 def _cutline_is_colour_word(token):
     return bool(_is_color_kw(token)
-                or _CUTLINE_AMBIGUOUS_LABEL.match(_deaccent(token)))
+                or _CUTLINE_SWATCH_ONLY_WORD.match(_deaccent(token)))
 
 
 def _cutline_suspect(cutline, names=None):
@@ -5496,17 +5579,19 @@ def _cutline_suspect(cutline, names=None):
                        certain: that list exists precisely because those words
                        are not colours.
     'trailing_noun' -- two or more words, an EARLIER one is a colour and the
-                       last one is neither a colour nor a post-modifier:
+                       last one is neither a colour, a post-modifier, nor a
+                       pattern word colors.ts appends:
                        "Navy Tote", "Rose Clutch", "Rose Cuir". This is the
                        8 Dec 2026 shape, where _is_color_kw said yes to the
                        joined string because ANY word in it was a colour.
     'no_colour'     -- not one word in it is a colour. The weakest signal by
                        far: it is EITHER an invented label ("Margaux", "53cm")
-                       OR a real colour _COLOR_WORDS has never seen. Of the 120
-                       distinct labels frontend/lib/colors.ts itself writes as
-                       cutlines, 41 are not in _COLOR_WORDS today ("Rust", "Sauge",
-                       "Blush", "Suklaa", "Pinkki"...), so this group reads as a
-                       question, never as a verdict.
+                       OR a real colour this vocabulary has never seen. Since
+                       9 Dec 2026 every one of the 120 labels
+                       frontend/lib/colors.ts itself writes IS known (43 were
+                       not), so a hit here no longer means "our own word list is
+                       behind" -- but a swatch can still carry a colour no list
+                       has, so it stays a question, never a verdict.
 
     The one-word case is why the order matters: for a single token "the last
     word is not a colour" and "no word is a colour" are the SAME statement, so
@@ -5522,7 +5607,14 @@ def _cutline_suspect(cutline, names=None):
     toks = [t for t in _CUTLINE_SPLIT.split(val) if t]
     if not toks:
         return None
-    if any(_HANDLE_NOISE_WORDS.match(_deaccent(t)) for t in toks):
+    _kleur_erin = any(_cutline_is_colour_word(t) for t in toks)
+    if any(_HANDLE_NOISE_WORDS.match(_deaccent(t))
+           # een materiaalwoord dat colors.ts zelf achter een kleur plakt
+           # ("Noir Satin", "Sort Velour") is een geldig label; alleen staat
+           # satin/velour ook in _HANDLE_NOISE_WORDS. Excuus alleen als er ook
+           # echt een kleur in staat -- "Satin" alleen blijft een vraag.
+           and not (_kleur_erin and _deaccent(t) in _CUTLINE_PATTERN_WORD)
+           for t in toks):
         return 'type_noun'
     if (names and not any(_cutline_is_colour_word(t) for t in toks)
             and _deaccent(val) in names):
@@ -5530,7 +5622,8 @@ def _cutline_suspect(cutline, names=None):
     if (len(toks) >= 2
             and any(_cutline_is_colour_word(t) for t in toks[:-1])
             and not _cutline_is_colour_word(toks[-1])
-            and not _CUTLINE_POST_MODIFIER.match(_deaccent(toks[-1]))):
+            and not _CUTLINE_POST_MODIFIER.match(_deaccent(toks[-1]))
+            and _deaccent(toks[-1]) not in _CUTLINE_PATTERN_WORD):
         return 'trailing_noun'
     if not any(_cutline_is_colour_word(t) for t in toks):
         return 'no_colour'
@@ -5538,6 +5631,63 @@ def _cutline_suspect(cutline, names=None):
 
 
 _CUTLINE_NEAR_CERTAIN = ('type_noun', 'trailing_noun', 'product_name')
+
+# What the READ-ONLY scan reports apart (above) and what the publish gate may
+# REFUSE (below) are deliberately not the same list.
+#
+# 'trailing_noun' fires on "an earlier word is a colour and the last one is not
+# in any of our lists". That is an inference from ABSENCE, and measured on 9 Dec
+# 2026 it refuses 9 of 16 ordinary two-word colour names: "Bleu ciel", "Bleu
+# canard", "Bleu nuit", "Vert bouteille", "Vert sapin", "Rouge brique", "Gris
+# perle", "Gris souris", "Vert amande". Those are colours; the gate would answer
+# 400 "Nothing was published" to a correct publish.
+#
+# A missing word is not evidence of damage -- the same rule that keeps a 429 or
+# an empty API from landing as a verdict. So the gate refuses only the two
+# answers that point at something POSITIVE: a known product-type word, or a name
+# from the product-name pool. Measured on the shipped predicate, that still
+# refuses 1418 of the 1425 pool names -- the 22 June 2026 damage itself -- and
+# "Navy Tote"/"Rose Clutch"/"Rose Cuir" are now refused as type_noun, because
+# tote/clutch/cuir were added to _HANDLE_NOISE_WORDS where they belong.
+# In the scan, and in the two places that only WARN (/api/verify_products and
+# the After Quotation plan line), 'trailing_noun' stays: there a false positive
+# costs a human glance, not a blocked publish.
+_CUTLINE_REFUSE = ('type_noun', 'product_name')
+
+_CUTLINE_REFUSAL = {
+    'type_noun': ('contains a product-type word, not a colour'),
+    'product_name': ('is a name from the product-name pool, not a colour -- this is '
+                     'exactly how "Aline" and "Margaux" ended up on colour swatches'),
+}
+
+
+def _guard_cutline(value):
+    """None when this swatch label may be written, else the reason it is refused.
+
+    theme.cutline is the COLOUR swatch a customer clicks. Until now every
+    publishing path wrote whatever it was handed: `publish()` and
+    `publish_create_variant()` take the colours straight from the request body,
+    and the old UI on `/` fills that body by guessing the colour from the last
+    word of the COMPETITOR's url (backend/index.html, `handle.split('-')`), with
+    a filter of twelve English clothing words as its only check. That is the
+    mechanism behind the 22 June 2026 damage -- product names ("Aline") and
+    product-type words ("Handtasche") on colour swatches -- and the hardening
+    that followed went into `_derive_color_from_handle`, which these paths never
+    call. So the guard belongs here, at the write, where no caller can skip it.
+
+    Only the two answers that point at something positive refuse -- see
+    _CUTLINE_REFUSE for why 'trailing_noun' is not one of them. 'no_colour'
+    deliberately does not either: that group holds real colours this vocabulary has never seen, and
+    refusing a legitimate publish is damage of its own. A label this guard lets
+    through is not thereby declared correct -- `_cutline_suspect` still reports
+    it to the reading round, and the product audit flags it in the UI.
+    """
+    reason = _cutline_suspect(value, {_deaccent(n) for n in (_name_pool_names() or [])})
+    if reason not in _CUTLINE_REFUSE:
+        return None
+    return (f'Colour swatch {(value or "").strip()!r} {_CUTLINE_REFUSAL[reason]}. '
+            f'It would show up as a colour a customer can click. Check the product '
+            f'photos, set the real colour and retry.')
 
 
 def _job_cutline_scan(jid, store, hdrs):
@@ -5610,9 +5760,10 @@ def _job_cutline_scan(jid, store, hdrs):
                      f"colour swatch, the \"Navy Tote\" / \"Handtasche\" shape: {sure}. ")
         if n_ask:
             text += (f"WORTH A LOOK ({n_ask}) -- no word in these is a colour, which is EITHER an "
-                     f"invented label OR a real colour _COLOR_WORDS has never seen -- the "
-                     f"dashboard's own translation list (frontend/lib/colors.ts) still holds labels "
-                     f"this vocabulary does not know -- so treat this group as a question: {ask}. ")
+                     f"invented label OR a real colour _COLOR_WORDS has never seen. Since 9 Dec 2026 "
+                     f"every label the dashboard itself writes (frontend/lib/colors.ts) IS known, but "
+                     f"that list is not a complete colour vocabulary -- \"Indigo\" and \"Lavender\" are "
+                     f"still missing -- so treat this group as a question: {ask}. ")
         text += "Check a hit against the product photos before you relabel it."
     else:
         text = 'SCAN (no changes made): every swatch label on this store reads as a colour.'
@@ -13364,6 +13515,35 @@ _COLOR_WORDS = {
     # set, so omitting them would reject legitimate cutlines like "Sarcelle".
     "sarcelle", "petrole", "petrol", "petroli", "leopard", "leopardi", "panter",
     "floral", "fleuri", "fleurie", "blomstret", "kukkakuvio", "gebloemd", "bloemen",
+    # 9 dec 2026: deze twee lijsten waren nooit met elkaar vergeleken.
+    # COLOR_TRANSLATIONS in frontend/lib/colors.ts is de tabel waaruit het
+    # dashboard de cutline SCHRIJFT: 141 regels, 120 unieke labels. Daarvan kende
+    # _COLOR_WORDS er 43 niet, met twee gevolgen tegelijk -- de leesronde stelde
+    # een vraag over een goed staaltje, en _strip_color_kws liet datzelfde
+    # kleurwoord in de GEDEELDE productcopy staan, waar het fout is op elke
+    # andere kleurvariant. Hier staan 34 ervan; de overige 9 zijn woorden die los
+    # in een zin iets anders betekenen en staan in _CUTLINE_SWATCH_ONLY_WORD.
+    # Gemeten voordat ze erbij kwamen: van 1104 zoekwoord-achtige strings in deze
+    # repo worden er door deze 34 nul nieuw als kleur gezien, en geen van de 34
+    # botst met de productnamenpool.
+    "blush", "roosa",                                  # blush
+    "kamel", "kamelinruskea",                          # camel
+    "champagne", "samppanja",                          # champagne
+    "antrasiitti", "koks",                             # charcoal
+    "chokolade", "suklaa",                             # chocolate
+    "metsanvihrea", "skovgron",                        # forest green
+    "pinkki",                                          # hot pink
+    "elfenben", "norsunluu",                           # ivory
+    "lysegra", "vaaleanharmaa",                        # light grey
+    "mauve",                                           # mauve
+    "minttu",                                          # mint
+    "sennep", "sinappi",                               # mustard
+    "oliivi", "oliven",                                # olive
+    "violetti",                                        # purple
+    "rouille", "ruoste", "rust",                       # rust
+    "salvianvihrea", "salvie", "sauge",                # sage
+    "fauve", "tan", "vaaleanruskea",                   # tan
+    "vinrod",                                          # wine
 }
 
 
@@ -21061,6 +21241,18 @@ def _publish_one_variant(
             'images_attached': None,
         }
 
+    # GUARD: see _guard_cutline. This covers all three callers at once --
+    # publish_create_variant(), the After Quotation new-colour step, and anything
+    # added later -- because the refusal sits at the write, not at a route.
+    _cut_bad = _guard_cutline(color)
+    if _cut_bad:
+        return {
+            'error': _cut_bad + ' Nothing was created for this colour.',
+            'metafield_errors': [],
+            'image_errors': [],
+            'images_attached': None,
+        }
+
     product_handle = _publish_make_handle(product_name, color)
 
     # IDEMPOTENCY GUARD: if a product already exists at this exact handle, the
@@ -21524,6 +21716,13 @@ def publish():
     compare_at_price = _publish_clean_money(data.get('compare_at_price'))   # None = no compare price
     size_option_name = STORE_SIZE_OPTION.get(store, 'Taille')
     colors           = data.get('colors', [])
+    # Keuren voordat er iets is aangemaakt: deze route schrijft per kleur een
+    # product EN het theme.cutline-metafield, dus halverwege stoppen laat een
+    # halve publicatie achter. Zie _guard_cutline.
+    for _c in colors:
+        _cut_bad = _guard_cutline(_c)
+        if _cut_bad:
+            return jsonify({'error': _cut_bad + ' Nothing was published.'}), 400
     sizes, _sizes_fell_back = _listing_sizes(data.get('sizes'))
     siblings_handle  = data.get('siblings_handle', '')
     # images_by_color: { 'shared': [...], 'Sort': [...], 'Hvid': [...], ... }
@@ -34434,11 +34633,18 @@ def _aq_plan(state, target):
                                 'colour': new_label or p['colour'], 'rename_skus': bool(new_label),
                                 'text': txt})
             if new_label:
+                # Het plan wordt goedgekeurd voordat het wordt toegepast, dus een
+                # label dat geen kleur is hoort HIER te staan en niet halverwege
+                # de uitvoering te blokkeren -- dan blijft een halve wijziging
+                # achter. Alleen de bijna-zekere groep, zie _guard_cutline.
+                _rn_bad = _cutline_suspect(new_label) in _CUTLINE_NEAR_CERTAIN
                 ops.append({'op': 'rename', 'store': s, 'product_id': p['id'], 'row_id': r['row_id'],
                             'before': p['colour'], 'after': new_label,
                             'title_tag': _seo_page_title(p['title'] or name, new_label, p['specs']),
                             'text': f'colour "{p["colour"]}" → "{new_label}" (swatch, page title, SKUs; '
-                                    f'URL unchanged)'})
+                                    f'URL unchanged)'
+                                    + (f' — WARNING: "{new_label}" does not read as a colour; '
+                                       f'check the product photos before approving' if _rn_bad else '')})
             # compare CONTENT, not markup: the same chart rendered by another
             # version of the writer (<tr><th> vs <thead>) is not a change
             if chart_html and _size_chart_from_html(p['chart_html']) != _size_chart_from_html(chart_html):
