@@ -37,17 +37,28 @@ TYPE_NOUN = [
     'Navy Bag', 'Rose Robe', 'Noir Sacoche', 'Blue Dress', 'Vert Veste',
     'Musta Laukku', 'Handtasche', 'Sommer', 'Sac', 'Taske',
     'Default Title', 'Product', 'Kopie', 'Copy',
+    # Sinds 9 dec: tote, clutch en cuir stonden niet in _HANDLE_NOISE_WORDS,
+    # terwijl ze de ENIGE drie staartwoorden in de schadevoorbeelden van deze
+    # repo waren. Nu ze er wel in staan, wordt "Navy Tote" geweigerd op een
+    # BEKEND producttype-woord in plaats van op "dat laatste woord ken ik niet".
+    'Navy Tote', 'Rose Clutch', 'Rose Cuir', 'Tote', 'Clutch',
 ]
 
-# De schadeklasse van 8 december: een EERDER woord is een kleur en het laatste
-# niet. Deze drie woorden staan niet in _HANDLE_NOISE_WORDS, dus alleen deze
-# regel vangt ze.
-TRAILING_NOUN = ['Navy Tote', 'Rose Clutch', 'Rose Cuir']
+# De 8-december-vorm: een EERDER woord is een kleur en het laatste staat in geen
+# van onze lijsten. Let op WAT er in deze groep zit -- dit is met opzet een
+# gemengde lijst, want dat is de hele waarheid over deze laag:
+#   schade        'Navy Hoodie', 'Noir Blazer'   (producttype dat wij niet kennen)
+#   echte kleur   'Bleu ciel', 'Gris perle'      (gewone Franse kleurnaam)
+# Niet van elkaar te onderscheiden, want de laag zegt alleen "dit woord ken ik
+# niet". Daarom stelt de LEESRONDE hier een vraag en WEIGERT de publiceerpoort
+# hier niet -- zie _CUTLINE_REFUSE in server.py en de test hieronder.
+TRAILING_NOUN = ['Navy Hoodie', 'Noir Blazer', 'Rose Cardigan',
+                 'Bleu ciel', 'Gris perle', 'Vert bouteille', 'Rouge brique']
 
 # Zwakste signaal: geen enkel woord erin is een kleur. Dit kan een verzonnen
 # label zijn OF een echte kleur die _COLOR_WORDS niet kent, dus het rapport
 # houdt deze groep apart.
-NO_COLOUR = ['Margaux', 'Tote', 'Clutch', '53cm', 'Aline']
+NO_COLOUR = ['Margaux', '53cm', 'Aline']
 
 # Echte swatch-labels uit de drie winkels: één woord, twee woorden, en een
 # kleur + patroon ("Petrol Blomstret"). Deze mogen NOOIT vallen.
@@ -78,6 +89,39 @@ def test_a_product_type_noun_on_a_swatch_is_near_certain_damage(val):
 @pytest.mark.parametrize('val', TRAILING_NOUN)
 def test_a_colour_word_may_not_vouch_for_the_noun_behind_it(val):
     assert server._cutline_suspect(val) == 'trailing_noun'
+
+
+def test_the_gate_refuses_only_what_it_can_point_at():
+    """De publiceerpoort mag niet weigeren op een gevolgtrekking uit afwezigheid.
+
+    'trailing_noun' zegt: een eerder woord is een kleur en het laatste staat in
+    geen van onze lijsten. Dat is geen bewijs van schade -- op 9 dec 2026 gemeten
+    weigerde die laag 9 van 16 gewone tweewoordige kleurnamen ("Bleu ciel",
+    "Rouge brique", "Gris perle"). Een publiceerpoort die daarop 400 antwoordt,
+    blokkeert correct werk; dezelfde regel als bij een 429 of een lege API.
+
+    De poort weigert dus alleen waar hij naar kan WIJZEN: een bekend
+    producttype-woord of een naam uit de productnamenpool. De leesronde en de
+    twee plekken die alleen waarschuwen houden alle drie de lagen.
+    """
+    assert server._CUTLINE_REFUSE == ('type_noun', 'product_name')
+    assert 'trailing_noun' not in server._CUTLINE_REFUSE, (
+        'trailing_noun is een vraag, geen weigergrond -- zie de docstring')
+    assert 'trailing_noun' in server._CUTLINE_NEAR_CERTAIN, (
+        'de LEESRONDE moet deze laag juist wel apart melden')
+    # en de redenlijst van de poort dekt precies zijn weigergronden
+    assert set(server._CUTLINE_REFUSAL) == set(server._CUTLINE_REFUSE)
+
+
+@pytest.mark.parametrize('val', TRAILING_NOUN)
+def test_the_gate_lets_a_trailing_noun_label_through(val):
+    """Zowel de schade als de echte kleur in die gemengde groep gaat erdoor.
+
+    Dat is met opzet: het alternatief is "Bleu ciel" weigeren, en een geweigerde
+    publicatie is schade van zichzelf. De leesronde pakt deze groep op.
+    """
+    assert server._guard_cutline(val) is None, (
+        f'{val!r} wordt geweigerd, maar deze laag is een vraag')
 
 
 @pytest.mark.parametrize('val', NO_COLOUR)
@@ -275,9 +319,10 @@ def test_the_gate_never_refuses_a_label_the_dashboard_composes():
     # blijft dus een vraag -- het excuus geldt alleen als staart achter een kleur
     ('Satin', 'type_noun'),
     ('Dentelle', 'no_colour'),
-    # en de poort blijft bijten op echte schade
-    ('Rose Cuir', 'trailing_noun'),
-    ('Navy Tote', 'trailing_noun'),
+    # en de poort blijft bijten op echte schade -- sinds 9 dec via een BEKEND
+    # producttype-woord, niet via "dat laatste woord ken ik niet"
+    ('Rose Cuir', 'type_noun'),
+    ('Navy Tote', 'type_noun'),
     ('Marine Taske', 'type_noun'),
 ])
 def test_a_pattern_word_is_only_excused_as_a_tail(waarde, verwacht):

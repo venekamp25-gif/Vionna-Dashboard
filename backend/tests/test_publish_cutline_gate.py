@@ -39,14 +39,21 @@ GEWEIGERD = [
     ('Handtasche', 'product-type word'),
     ('Rose Sac', 'product-type word'),
     ('Marine Taske', 'product-type word'),
-    ('Navy Tote', 'followed by a noun'),
-    ('Rose Clutch', 'followed by a noun'),
+    # sinds 9 dec geweigerd op een BEKEND producttype-woord, niet op 'dat
+    # laatste woord ken ik niet' -- zie _CUTLINE_REFUSE in server.py
+    ('Navy Tote', 'product-type word'),
+    ('Rose Clutch', 'product-type word'),
+    ('Rose Cuir', 'product-type word'),
     ('Aline', 'product-name pool'),
     ('Margaux', 'product-name pool'),
 ]
 
 # Alles hieronder MOET door de poort komen.
 DOORGELATEN = [
+    # 9 dec: deze acht werden door de poort GEWEIGERD. Gewone tweewoordige
+    # kleurnamen, geweigerd omdat het laatste woord in geen lijst stond.
+    'Bleu ciel', 'Rouge brique', 'Gris perle', 'Vert bouteille',
+    'Bleu canard', 'Bleu nuit', 'Vert sapin', 'Gris souris',
     'Navy', 'Sort', 'Noir', 'Musta',          # gewone kleuren
     'Bleu clair', 'Gris clair', 'Rose vif',   # Frans: modifier ACHTER de kleur
     'Or', 'Vin',                              # te gewoon voor _COLOR_WORDS, wel een label
@@ -64,6 +71,37 @@ def test_the_gate_refuses_a_swatch_that_is_not_a_colour(waarde, reden):
     assert reden in melding, melding
     assert waarde in melding, 'de melding moet de waarde noemen die geweigerd is'
     assert 'photos' in melding, 'de melding moet zeggen wat de operator moet doen'
+
+
+@pytest.mark.parametrize('kleur', ['Bleu', 'Vert', 'Rouge', 'Gris', 'Jaune',
+                                   'Rose', 'Noir', 'Blanc', 'Sort', 'Musta'])
+@pytest.mark.parametrize('staart', ['ciel', 'brique', 'perle', 'souris',
+                                    'bouteille', 'onbekendwoord', 'xyzzy'])
+def test_a_colour_plus_an_unknown_word_is_never_refused(kleur, staart):
+    """De regel van 9 dec, als eigenschap in plaats van een lijst voorbeelden.
+
+    Een mutatieronde liet zien dat een lijst voorbeelden stil kan krimpen zonder
+    dat iets klaagt -- dan bewijst hij niets meer. Dit zegt het algemeen: staat
+    er een kleur in het label, dan mag een woord dat wij NIET kennen de
+    publicatie niet blokkeren. Wel een woord dat wij wel kennen als
+    producttype -- dat is de test eronder.
+
+    Zo werden "Bleu ciel", "Rouge brique" en "Gris perle" geweigerd: niet omdat
+    er bewijs van schade was, maar omdat de poort het laatste woord niet kende.
+    """
+    assert server._guard_cutline('%s %s' % (kleur, staart)) is None, (
+        f'{kleur} {staart}: de poort weigert op een woord dat hij niet kent')
+
+
+@pytest.mark.parametrize('kleur', ['Navy', 'Rose', 'Noir', 'Marine'])
+@pytest.mark.parametrize('typewoord', ['Tote', 'Clutch', 'Cuir', 'Sac',
+                                       'Taske', 'Kjole', 'Handtasche'])
+def test_a_colour_plus_a_known_product_word_is_always_refused(kleur, typewoord):
+    """De andere kant van dezelfde regel: hier is er wel bewijs."""
+    bad = server._guard_cutline('%s %s' % (kleur, typewoord))
+    assert bad and 'product-type word' in bad, (
+        f'{kleur} {typewoord}: dit hoort geweigerd te worden op een bekend '
+        f'producttype-woord')
 
 
 @pytest.mark.parametrize('waarde', DOORGELATEN)

@@ -1953,6 +1953,13 @@ _HANDLE_NOISE_WORDS = re.compile(
     r'sac|sacoche|lunettes|robe|echarpe|foulard|chaussures|bottes|ceinture|'
     r'chapeau|veste|manteau|pantalon|jupe|chemisier|chemise|pull|'
     r'handbag|bag|purse|sunglasses|glasses|scarf|shoes|boots|belt|hat|trousers|'
+    # 9 dec 2026: tote, clutch en cuir waren de ENIGE drie staartwoorden in de
+    # schadevoorbeelden van deze repo die niet in deze lijst stonden -- gemeten
+    # over _FLAGGED_FIXES en de testcorpora. Ze horen hier op eigen kracht: deze
+    # lijst bestaat voor woorden die geen kleur zijn. Daardoor kan de
+    # publiceerpoort "Navy Tote" en "Rose Cuir" weigeren op een BEKEND
+    # producttype-woord in plaats van op "het laatste woord ken ik niet".
+    r'tote|clutch|cuir|'
     r'sweater|bandana|shawl|'
     r'taske|solbriller|kjole|toerklaede|sko|stoevler|baelte|jakke|frakke|'
     r'bukser|nederdel|skjorte|troeje|'
@@ -5625,12 +5632,32 @@ def _cutline_suspect(cutline, names=None):
 
 _CUTLINE_NEAR_CERTAIN = ('type_noun', 'trailing_noun', 'product_name')
 
+# What the READ-ONLY scan reports apart (above) and what the publish gate may
+# REFUSE (below) are deliberately not the same list.
+#
+# 'trailing_noun' fires on "an earlier word is a colour and the last one is not
+# in any of our lists". That is an inference from ABSENCE, and measured on 9 Dec
+# 2026 it refuses 9 of 16 ordinary two-word colour names: "Bleu ciel", "Bleu
+# canard", "Bleu nuit", "Vert bouteille", "Vert sapin", "Rouge brique", "Gris
+# perle", "Gris souris", "Vert amande". Those are colours; the gate would answer
+# 400 "Nothing was published" to a correct publish.
+#
+# A missing word is not evidence of damage -- the same rule that keeps a 429 or
+# an empty API from landing as a verdict. So the gate refuses only the two
+# answers that point at something POSITIVE: a known product-type word, or a name
+# from the product-name pool. Measured on the shipped predicate, that still
+# refuses 1418 of the 1425 pool names -- the 22 June 2026 damage itself -- and
+# "Navy Tote"/"Rose Clutch"/"Rose Cuir" are now refused as type_noun, because
+# tote/clutch/cuir were added to _HANDLE_NOISE_WORDS where they belong.
+# In the scan, and in the two places that only WARN (/api/verify_products and
+# the After Quotation plan line), 'trailing_noun' stays: there a false positive
+# costs a human glance, not a blocked publish.
+_CUTLINE_REFUSE = ('type_noun', 'product_name')
+
 _CUTLINE_REFUSAL = {
     'type_noun': ('contains a product-type word, not a colour'),
     'product_name': ('is a name from the product-name pool, not a colour -- this is '
                      'exactly how "Aline" and "Margaux" ended up on colour swatches'),
-    'trailing_noun': ('is a colour word followed by a noun, so the swatch names a '
-                      'product instead of a colour -- the "Navy Tote" shape'),
 }
 
 
@@ -5648,14 +5675,15 @@ def _guard_cutline(value):
     that followed went into `_derive_color_from_handle`, which these paths never
     call. So the guard belongs here, at the write, where no caller can skip it.
 
-    Only the three near-certain answers refuse. 'no_colour' deliberately does
-    NOT: that group holds real colours this vocabulary has never seen, and
+    Only the two answers that point at something positive refuse -- see
+    _CUTLINE_REFUSE for why 'trailing_noun' is not one of them. 'no_colour'
+    deliberately does not either: that group holds real colours this vocabulary has never seen, and
     refusing a legitimate publish is damage of its own. A label this guard lets
     through is not thereby declared correct -- `_cutline_suspect` still reports
     it to the reading round, and the product audit flags it in the UI.
     """
     reason = _cutline_suspect(value, {_deaccent(n) for n in (_name_pool_names() or [])})
-    if reason not in _CUTLINE_NEAR_CERTAIN:
+    if reason not in _CUTLINE_REFUSE:
         return None
     return (f'Colour swatch {(value or "").strip()!r} {_CUTLINE_REFUSAL[reason]}. '
             f'It would show up as a colour a customer can click. Check the product '
