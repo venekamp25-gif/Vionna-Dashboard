@@ -18,6 +18,7 @@
     "lib/publishChecks.ts",
     "lib/names.ts",
     "lib/cogsStores.ts",
+    "lib/cogsView.ts",
     "lib/nbCategory.ts",
     "lib/scrape-utils.ts",
     "lib/browserScrape.ts",

@@ -11,6 +11,19 @@ import {
   storeLabel,
   storeSummaries,
 } from "@/lib/cogsStores";
+import {
+  ApplyResult,
+  CALC_TIME,
+  CogsScope,
+  ageLabel,
+  answered,
+  applyLine,
+  createLatest,
+  failed,
+  firstScreen,
+  overviewNotice,
+  started,
+} from "@/lib/cogsView";
 
 /** Wat elke bundeltrede oplevert en kost.
  *
@@ -113,18 +126,6 @@ function TierTable({
   );
 }
 
-/** "3 minutes ago" — leesbaarder dan een tijdstempel, en het gaat hier om de
- *  vraag "hoe vers is dit", niet om het exacte moment (dat staat in de tooltip). */
-function ageLabel(seconds?: number): string {
-  if (seconds == null) return "an unknown moment";
-  if (seconds < 90) return "just now";
-  const min = Math.round(seconds / 60);
-  if (min < 60) return `${min} min ago`;
-  const hrs = Math.round(min / 60);
-  if (hrs < 48) return `${hrs} hour${hrs === 1 ? "" : "s"} ago`;
-  return `${Math.round(hrs / 24)} days ago`;
-}
-
 /** A column header you can click to sort on. The arrow shows the direction, so
  *  the operator can always see WHY the list is in this order. */
 function Th({
@@ -169,16 +170,19 @@ function Th({
  *  WARN, NEVER BLOCK: a suggestion is pre-filled but always editable, and
  *  nothing is written until the operator presses Apply on that row. */
 export function CogsWorkbench() {
-  const [data, setData] = useState<CogsOverview | null>(null);
-  const [loading, setLoading] = useState(false);
+  // Elke periode heeft zijn eigen cijfers en meldingen. 5-dagen-cijfers onder een
+  // menu dat al "120 dagen" zegt lezen als 120-dagen-cijfers.
+  const [screen, setScreen] = useState(() => firstScreen<CogsOverview>());
   // Weekly werkt weer (2026-08-26). Het viel om doordat gunicorn op Render op
   // zijn STANDAARD --timeout van 30s draaide in plaats van de 120 uit de
-  // Procfile: de sweep duurt 72s, dus de worker werd er middenin afgeschoten
+  // Procfile: de sweep duurde 72s, dus de worker werd er middenin afgeschoten
   // (SystemExit uit handle_abort, wat langs elke `except Exception` glipt).
   // Opgelost met een gunicorn.conf.py in master-dashboard.
-  // De tab opent nog steeds op de lichte scope, puur omdat 72s wachten bij het
-  // openen van een tab niemand helpt; weekly is een bewuste keuze.
-  const [scope, setScope] = useState<"daily" | "weekly">("daily");
+  // De tab opent nog steeds op de lichte scope, puur omdat minuten wachten bij
+  // het openen van een tab niemand helpt; weekly is een bewuste keuze.
+  const [scope, setScope] = useState<CogsScope>("daily");
+  const { data, problem } = screen.windows[scope];
+  const notice = overviewNotice(problem);
   const [onlyOver, setOnlyOver] = useState(true);
   // "" = alle winkels. De keuze blijft staan als de scope verandert,
   // zolang de winkel dan nog bestaat (zie de useEffect hieronder).
@@ -191,21 +195,29 @@ export function CogsWorkbench() {
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   /** Welke productregels hun bundeltredes tonen. */
   const [openTiers, setOpenTiers] = useState<Record<string, boolean>>({});
-  const [done, setDone] = useState<Record<string, string>>({});
-  const [err, setErr] = useState<string | null>(null);
+  /** Wat de laatste Apply per product deed; de rij telt zelf haar maten. */
+  const [done, setDone] = useState<Record<string, ApplyResult | undefined>>({});
 
-  const load = useCallback(async (s: "daily" | "weekly", force = false) => {
-    setLoading(true);
-    setErr(null);
-    try {
-      setData(await api.cogsOverview(s, force));
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : "could not load");
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
+  // Anders blijft er "just now" staan op een tab die uren openligt.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
   }, []);
+
+  // Alleen het nieuwste verzoek mag het scherm veranderen. Terug naar 5 dagen
+  // terwijl 120 dagen nog laadt is normaal; het late antwoord verving dan de
+  // 5-dagen-cijfers.
+  const [runLatest] = useState(createLatest);
+  const load = useCallback(
+    (s: CogsScope, force = false) =>
+      runLatest(() => api.cogsOverview(s, force), {
+        start: () => setScreen((v) => started(v, force)),
+        done: (answer) => setScreen((v) => answered(v, s, answer)),
+        fail: (e) => setScreen((v) => failed(v, s, e)),
+      }),
+    [runLatest]
+  );
 
   useEffect(() => {
     void load(scope);
@@ -222,10 +234,12 @@ export function CogsWorkbench() {
   );
 
   // Verdwijnt de gekozen winkel na een scope-wissel, val dan terug op alle
-  // winkels in plaats van een lege tabel te tonen die er gezond uitziet.
+  // winkels in plaats van een lege tabel te tonen die er gezond uitziet. Pas
+  // oordelen als er cijfers zijn: tijdens het laden is elke lijst nog leeg.
   useEffect(() => {
+    if (!data) return;
     if (store && !stores.some((s) => s.store === store)) setStore("");
-  }, [stores, store]);
+  }, [data, stores, store]);
 
   const active = stores.find((s) => s.store === store) ?? null;
 
@@ -251,7 +265,11 @@ export function CogsWorkbench() {
           { key, dir: key === "title" || key === "store" ? "asc" : "desc" }
     );
 
-  const keyOf = (r: CogsProduct) => `${r.store}:${r.product_id ?? r.title}`;
+  // Een rij is alles met dezelfde naam in een winkel: zo groepeert het rapport, in
+  // elke periode. Daarom blijft Apply op slot als je tijdens het opslaan van periode
+  // wisselt, en zie je overal wat er met de prijs is gedaan.
+  const keyOf = (r: CogsProduct) =>
+    `${r.store}:${(r.title || r.product_id || "").trim().toLowerCase()}`;
 
   const money = (v: number | null | undefined, cur?: string | null) =>
     v == null
@@ -276,8 +294,19 @@ export function CogsWorkbench() {
     const k = keyOf(r);
     const raw = edited[k] ?? String(r.suggested_price ?? "");
     const price = Number(raw.replace(",", "."));
+    const report = (result?: Partial<ApplyResult>) =>
+      setDone((d) => ({
+        ...d,
+        [k]: result && {
+          price: money(price, r.currency),
+          sent: r.variants.map((v) => v.variant_id),
+          updated: [],
+          error: "failed",
+          ...result,
+        },
+      }));
     if (!price || price <= 0) {
-      setDone((d) => ({ ...d, [k]: "enter a price first" }));
+      report({ error: "enter a price first" });
       return;
     }
     // Keep the struck-through price in step: raising only `price` shrinks the
@@ -290,7 +319,7 @@ export function CogsWorkbench() {
           : Math.ceil((r.compare_at / r.price) * price);
     }
     setBusy((b) => ({ ...b, [k]: true }));
-    setDone((d) => ({ ...d, [k]: "" }));
+    report();
     try {
       // Elke maat krijgt dezelfde prijs — dat is hoe het assortiment is opgezet.
       const res = await api.pricingApply(
@@ -301,23 +330,38 @@ export function CogsWorkbench() {
           compare_at_price: compareAt,
         }))
       );
-      setDone((d) => ({
-        ...d,
-        [k]:
-          res.updated > 0
-            ? `✓ ${res.updated}/${r.variants.length} sizes now ${money(price, r.currency)}` +
-              (res.failed ? ` — ${res.failed} failed` : "")
-            : `✕ ${res.errors?.[0]?.error ?? "failed"}`,
-      }));
+      report({
+        updated: (res.results ?? []).map((v) => v.variant_id),
+        error: res.errors?.[0]?.error ?? "failed",
+      });
     } catch (e) {
-      setDone((d) => ({ ...d, [k]: `✕ ${e instanceof Error ? e.message : "failed"}` }));
+      report({ error: e instanceof Error ? e.message : "failed" });
     } finally {
       setBusy((b) => ({ ...b, [k]: false }));
     }
   };
 
+  // Een blik zonder cijfers haalt de oude niet weg. Dan hoort erbij te staan dat
+  // het de oude zijn.
+  const kept = data
+    ? " — the numbers below are the last ones that did come through."
+    : "";
+
   const alertCount = (store ? products.filter((r) => r.store === store) : products)
     .filter((r) => r.over).length;
+
+  // Opnieuw kijken, niet opnieuw rekenen: de pagina herladen zet je terug op 5
+  // dagen, en Recalculate begint weer van voren af aan.
+  const checkAgain = (
+    <button
+      type="button"
+      onClick={() => void load(scope)}
+      disabled={!!screen.loading}
+      className="text-accent hover:underline disabled:opacity-50"
+    >
+      {screen.loading === "look" ? "Checking…" : "Check again"}
+    </button>
+  );
 
   return (
     <div className="min-h-screen bg-bg text-text">
@@ -329,52 +373,56 @@ export function CogsWorkbench() {
           <div className="flex-1">
             <h1 className="text-[15px] font-semibold">Margin watch</h1>
             <p className="text-[11.5px] text-text-dim">
-              {active
-                ? `Supplier cost versus the current selling price — ${active.label}.`
+              {store
+                ? `Supplier cost versus the current selling price — ${storeLabel(store)}.`
                 : "Supplier cost versus the current selling price, across every store."}
             </p>
           </div>
           <select
             value={scope}
-            onChange={(e) => setScope(e.target.value as "daily" | "weekly")}
+            onChange={(e) => setScope(e.target.value as CogsScope)}
             className="text-[12px] bg-surface border border-border rounded px-2 py-1"
           >
             <option value="daily">Just sold (5 days)</option>
-            <option value="weekly">All recently sold (120 days) — takes ~75s</option>
+            <option value="weekly">
+              {`All recently sold (120 days) — can take ${CALC_TIME.weekly}`}
+            </option>
           </select>
           {/* De tab leest een opslag, dus "Refresh" moet echt opnieuw laten
               rekenen -- anders zou de knop dezelfde oude cijfers teruggeven en
-              lijken alsof er niets aan de hand is. Dat duurt 18s (5 dagen) tot
-              ~75s (120 dagen); vandaar de tekst. */}
+              lijken alsof er niets aan de hand is. Bij 120 dagen duurt dat
+              minuten; vandaar de tekst. */}
           <Button
             variant="secondary"
             onClick={() => void load(scope, true)}
-            disabled={loading}
-            title="Recalculate from scratch. Takes 18s for 5 days, about 75s for 120 days."
+            disabled={!!screen.loading}
+            title={`Recalculate from scratch. Takes ${CALC_TIME.daily} for 5 days, ${CALC_TIME.weekly} for 120 days.`}
           >
-            {loading ? "Recalculating…" : "Recalculate"}
+            {screen.loading === "recalculate" ? "Recalculating…" : "Recalculate"}
           </Button>
         </div>
       </div>
 
       <div className="max-w-7xl mx-auto px-5 py-5">
-        {err && (
-          <p className="text-[12.5px] rounded-md border border-danger/40 bg-danger/10 text-danger px-3 py-2 mb-4">
-            {err}
-          </p>
-        )}
-
         {/* A link that isn't set up must never look like "nothing to report". */}
-        {data && data.configured === false && (
+        {notice === "not-connected" && (
           <p className="text-[12.5px] rounded-md border border-warning/40 bg-warning/10 px-3 py-2 mb-4">
-            <strong>Not connected yet.</strong> {data.error} — until then this page
-            cannot tell you whether any product is over the threshold.
+            <strong>Not connected yet.</strong> {problem?.error}
+            {kept ||
+              " — until then this page cannot tell you whether any product is over the threshold."}
           </p>
         )}
-        {data?.error && data.configured !== false && (
+        {/* Nog geen cijfers omdat de eerste berekening loopt is geen storing. */}
+        {notice === "calculating" && (
+          <p className="text-[12.5px] rounded-md border border-accent/30 bg-accent/10 px-3 py-2 mb-4">
+            <strong>Still calculating.</strong> {problem?.error} {checkAgain}
+          </p>
+        )}
+        {notice === "failed" && (
           <p className="text-[12.5px] rounded-md border border-danger/40 bg-danger/10 text-danger px-3 py-2 mb-4">
-            <strong>Could not read the source:</strong> {data.error}
-            {data.detail ? ` — ${data.detail}` : ""}
+            <strong>Could not read the source:</strong> {problem?.error}
+            {problem?.detail ? ` — ${problem.detail}` : ""}
+            {kept} {checkAgain}
           </p>
         )}
 
@@ -407,16 +455,21 @@ export function CogsWorkbench() {
             rapport als een gezond rapport. */}
         {/* De cijfers komen uit een opslag. Hoe oud ze zijn hoort dus altijd op
             het scherm: anders leest een uur oud rapport als "zo net gemeten". */}
-        {data?.generated_at && !data.error && (
+        {data?.generated_at && (
           <p className="text-[11.5px] text-text-dim mb-3 flex flex-wrap items-center gap-x-2">
             <span>
               Figures from{" "}
               <span title={data.generated_at} className={data.stale ? "text-warning" : ""}>
-                {ageLabel(data.age_seconds)}
+                {ageLabel(data.generated_at, now)}
               </span>
               .
             </span>
-            {data.refreshing && <span>A fresh calculation is running now — reload in a minute.</span>}
+            {data.refreshing && !problem && (
+              <span>
+                A fresh calculation is running now; that can take {CALC_TIME[scope]}.{" "}
+                {checkAgain}
+              </span>
+            )}
             {!data.refreshing && data.stale && (
               <span>Past its refresh window; press Recalculate for current numbers.</span>
             )}
@@ -440,7 +493,7 @@ export function CogsWorkbench() {
           </p>
         )}
 
-        {data && !data.error && stores.length > 1 && (
+        {data && stores.length > 1 && (
           <div className="flex flex-wrap items-center gap-1.5 mb-3" role="tablist">
             <button
               type="button"
@@ -511,7 +564,7 @@ export function CogsWorkbench() {
           </p>
         )}
 
-        {data && !data.error && (
+        {data && (
           <div className="flex flex-wrap items-center gap-4 mb-4 text-[12px] text-text-dim">
             <span>
               <strong className="text-text">{alertCount}</strong> over 40%
@@ -565,11 +618,15 @@ export function CogsWorkbench() {
           </p>
         )}
 
-        {loading && !data ? (
-          <p className="text-[12.5px] text-text-faint">Loading…</p>
+        {screen.loading && !data && !problem ? (
+          <p className="text-[12.5px] text-text-faint">
+            Loading…
+            {scope === "weekly" &&
+              ` This can take ${CALC_TIME.weekly}. You can go back to 5 days while it runs.`}
+          </p>
         ) : rows.length === 0 ? (
           <p className="text-[12.5px] text-text-faint">
-            {data && !data.error
+            {data
               ? onlyOver
                 ? `No product is over 40% right now${active ? ` in ${active.label}` : ""}.`
                 : `Nothing with a known cost in this window${active ? ` for ${active.label}` : ""}.`
@@ -607,6 +664,7 @@ export function CogsWorkbench() {
                   const k = keyOf(r);
                   const preview = previewPct(r);
                   const value = edited[k] ?? (r.suggested_price ?? "").toString();
+                  const result = applyLine(done[k], r.variants.map((v) => v.variant_id));
                   return [
                     <tr key={k} className="border-t border-border align-middle">
                       <td className="px-3 py-2">
@@ -730,13 +788,13 @@ export function CogsWorkbench() {
                         >
                           {busy[k] ? "Saving…" : "Apply"}
                         </Button>
-                        {done[k] && (
+                        {result && (
                           <div
                             className={`text-[10.5px] mt-1 ${
-                              done[k].startsWith("✓") ? "text-text-dim" : "text-danger"
+                              result.startsWith("✓") ? "text-text-dim" : "text-danger"
                             }`}
                           >
-                            {done[k]}
+                            {result}
                           </div>
                         )}
                       </td>
