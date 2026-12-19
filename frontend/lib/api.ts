@@ -31,6 +31,47 @@ import type { TypeCheck } from "./typeCheck";
 const BACKEND_URL =
   process.env.NEXT_PUBLIC_BACKEND_URL?.replace(/\/+$/, "") || "http://localhost:5000";
 
+/** Is deze fout "je sessie is weg" en niet "het netwerk hikte even"?
+ *
+ *  Een poll-lus moet dat verschil weten. Bij een blip is doorpollen juist goed:
+ *  de job loopt server-side door en komt terug. Bij een verlopen sessie is
+ *  doorpollen zinloos en vooral STIL — de publiceer-lus zou 25 minuten blijven
+ *  draaien op een deur die dicht blijft. `call()` gooit in dat geval exact
+ *  SESSION_EXPIRED_MESSAGE, en alleen nadat een verse hermunt óók niet hielp. */
+export function isSessionExpired(e: unknown): boolean {
+  return e instanceof Error && e.message === SESSION_EXPIRED_MESSAGE;
+}
+
+/** Een fout MET de HTTP-status eraan.
+ *
+ *  Zonder dit is "deze job bestaat niet (meer)" (404) niet te onderscheiden van
+ *  "de droplet is even weg" (502/503/504) of "het geheim staat niet op de
+ *  machine" (503 van de poort). Een poll-lus moet dat verschil weten: bij een
+ *  404 is de job echt klaar of weg en mag hij stoppen, bij de rest is het een
+ *  STORING en mag hij nooit "klaar" melden. De melding zelf blijft exact gelijk,
+ *  dus bestaande lezers (en tests die op de tekst letten) merken hier niets van. */
+export class ApiError extends Error {
+  readonly status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
+/** De HTTP-status van een fout, of null als die er niet bij zat (netwerkfout). */
+export function apiStatus(e: unknown): number | null {
+  return e instanceof ApiError ? e.status : null;
+}
+
+/** Dezelfde fout die `call()` gooit bij een dode sessie, voor code die het zelf
+ *  moet vaststellen zonder een verzoek te doen -- bijvoorbeeld een poll-lus die
+ *  op een BEVROREN momentopname kijkt in plaats van op een antwoord. Zo blijft
+ *  er een plek die de tekst kent, en herkent isSessionExpired() hem ook. */
+export function sessionExpiredError(): ApiError {
+  return new ApiError(401, SESSION_EXPIRED_MESSAGE);
+}
+
 /** OAuth start URL for connecting / re-authorising a store's Shopify token (#8). */
 export function backendAuthUrl(store: string): string {
   return `${BACKEND_URL}/auth/${store}`;
@@ -45,7 +86,7 @@ let _dropletToken: { value: string; expiresAt: number } | null = null;
 // Friendly message shown when the droplet rejects the session token even after a
 // fresh re-mint — almost always a stale tab or a logged-out/expired session.
 const SESSION_EXPIRED_MESSAGE =
-  "Your session has expired or this page is out of date. Please refresh the page (Ctrl+Shift+R), log in again if needed, and try publishing once more.";
+  "Your session has expired or this page is out of date. Please refresh the page (Ctrl+Shift+R), log in again if needed, and try again.";
 
 // One mint at a time: a page that fires two authed calls at once (list +
 // listing on open) used to mint twice, serially, before either call left.
@@ -142,7 +183,8 @@ async function call<T>(
       try {
         const r = await fetchOnce(token);
         if (isRead && isTransientStatus(r.status)) {
-          lastErr = new Error(`HTTP ${r.status}`);
+          // Status meegeven: een lus mag een 503 nooit voor "klaar" aanzien.
+          lastErr = new ApiError(r.status, `HTTP ${r.status}`);
           continue; // server briefly unavailable (e.g. restarting) — retry
         }
         return r;
@@ -165,7 +207,7 @@ async function call<T>(
       if (fresh) res = await fetchResilient(fresh);
     }
     if (res.status === 401) {
-      throw new Error(SESSION_EXPIRED_MESSAGE);
+      throw new ApiError(401, SESSION_EXPIRED_MESSAGE);
     }
   } else {
     res = await fetchResilient(null);
@@ -177,9 +219,61 @@ async function call<T>(
     // act on ("Higgsfield account is out of credits…"). Show THAT, not the JSON
     // envelope around it — during bug #42 the real reason was in the response
     // body the whole time and nobody could read it past the `{"error":"…` blob.
-    throw new Error(serverErrorMessage(text) ?? `API ${path} → ${res.status}: ${text.slice(0, 200)}`);
+    throw new ApiError(res.status, serverErrorMessage(text) ?? `API ${path} → ${res.status}: ${text.slice(0, 200)}`);
   }
   return res.json() as Promise<T>;
+}
+
+/** Haal een bestands-route op MET het droplet-token en geef de bytes aan de
+ *  browser als download.
+ *
+ *  Een `<a download href=...>` kan geen header meesturen. Bij een gepoorte route
+ *  betekent dat niet alleen een 401, maar ook een NAVIGATIE weg van de pagina:
+ *  de hele werkbank (scan, filters, gekozen type) is dan weg. Daarom halen we
+ *  het bestand hier zelf op - zelfde token en zelfde 401-hermunt als `call()` -
+ *  en bieden we het aan als blob. Bij een fout gooien we, zodat de knop een
+ *  melding kan tonen en de pagina blijft staan. */
+async function downloadAuthed(path: string, fallbackName: string): Promise<void> {
+  const once = (token: string | null) =>
+    fetch(`${BACKEND_URL}${path}`, {
+      headers: token ? { "X-Droplet-Token": token } : undefined,
+      credentials: "include",
+    });
+
+  let res = await once(await getDropletToken());
+  if (res.status === 401) {
+    const fresh = await getDropletToken(true);
+    if (fresh) res = await once(fresh);
+  }
+  if (res.status === 401) throw new ApiError(401, SESSION_EXPIRED_MESSAGE);
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new Error(
+      serverErrorMessage(text) ?? `API ${path} \u2192 ${res.status}: ${text.slice(0, 200)}`
+    );
+  }
+
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filenameFromDisposition(res.headers.get("Content-Disposition")) || fallbackName;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+/** De bestandsnaam die de server zelf al zet (markt + datum), zodat de download
+ *  net zo heet als voorheen. Schuine strepen eruit: een naam uit een header mag
+ *  nooit een pad worden. */
+function filenameFromDisposition(header: string | null): string | null {
+  const m = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header || "");
+  const naam = m?.[1]?.trim();
+  if (!naam) return null;
+  try {
+    return decodeURIComponent(naam).replace(/[/\\]/g, "_");
+  } catch {
+    return naam.replace(/[/\\]/g, "_");
+  }
 }
 
 // ── Types matching server.py responses ──
@@ -1129,12 +1223,15 @@ export const api = {
         /** Same product is a bestseller at these OTHER scanned stores (multi-store heat signal). */
         also_at?: string[];
       }[];
-    }>(`/api/bestseller_scan?domain=${encodeURIComponent(domain)}${force ? "&force=1" : ""}`),
+    }>(`/api/bestseller_scan?domain=${encodeURIComponent(domain)}${force ? "&force=1" : ""}`, {
+      authed: true,
+    }),
 
   /** Competitor domains we've imported from before (publish history), most-used first. */
   knownCompetitors: () =>
     call<{ competitors: { domain: string; products: number; last_import: string }[] }>(
-      "/api/known_competitors"
+      "/api/known_competitors",
+      { authed: true },
     ),
 
   /** What-to-list funnel step 2: competitor stores with LOCAL SimilarWeb traffic
@@ -1188,13 +1285,14 @@ export const api = {
     }>("/api/pricing/apply", { method: "POST", body: { store, updates }, authed: true }),
 
   wtlStores: (store: "dk" | "fr" | "fi") =>
-    call<WtlStoresResponse>(`/api/wtl_stores?store=${store}`),
+    call<WtlStoresResponse>(`/api/wtl_stores?store=${store}`, { authed: true }),
 
   /** Kick a background SimilarWeb refresh over stale store domains (poll via metaJobStatus). */
   wtlStoresRefresh: (force = false) =>
     call<{ job_id?: string; status?: string; error?: string }>("/api/wtl_stores/refresh", {
       method: "POST",
       body: { force },
+      authed: true,
     }),
 
   /** Add a competitor store (domain or URL) to the funnel's store list. The
@@ -1203,7 +1301,7 @@ export const api = {
   wtlStoreAdd: (domain: string) =>
     call<{ ok?: boolean; domain?: string; error?: string; niche?: WtlNiche | null; warning?: string | null }>(
       "/api/wtl_stores/add",
-      { method: "POST", body: { domain } }
+      { method: "POST", body: { domain }, authed: true }
     ),
 
   /** Kick the niche-check job (womenswear or not) for stores without a fresh verdict. */
@@ -1211,6 +1309,7 @@ export const api = {
     call<{ job_id?: string; status?: string; error?: string }>("/api/wtl_stores/niche", {
       method: "POST",
       body: { max },
+      authed: true,
     }),
 
   /** Mark a store: 'skip' (not for us), 'later' (snooze `days`, default 14), or
@@ -1235,6 +1334,7 @@ export const api = {
     call<{ ok?: boolean; override?: string | null; error?: string }>("/api/wtl_stores/override", {
       method: "POST",
       body: { domain, override },
+      authed: true,
     }),
 
   /** Kick the dropship-check job (shipping policy + brand signals) for unchecked stores. */
@@ -1242,6 +1342,7 @@ export const api = {
     call<{ job_id?: string; status?: string; error?: string }>("/api/wtl_stores/classify", {
       method: "POST",
       body: { max },
+      authed: true,
     }),
 
   /** Kick a background Google-discovery run (hunt unknown local fashion stores). */
@@ -1252,16 +1353,26 @@ export const api = {
       authed: true,
     }),
 
-  /** Direct-download URL for the funnel CSV exports (stores / work list / one store's bestsellers). */
-  wtlExportUrl: (
+  /** Download een van de funnel-CSV's (stores / werklijst / bestsellers van een
+   *  winkel).
+   *
+   *  Dit was een `href`. /api/wtl_export staat sinds 7 dec achter de poort en
+   *  een link kan geen token meesturen, dus gaat het bestand nu door
+   *  `downloadAuthed`: de pagina blijft staan en een fout wordt een melding in
+   *  plaats van een lege tab. Gooit bij een fout. */
+  downloadWtlExport: (
     what: "stores" | "products" | "bestsellers",
     store: "dk" | "fr" | "fi",
     opts?: { category?: string; onlyOk?: boolean; domain?: string }
   ) =>
-    `${BACKEND_URL}/api/wtl_export?what=${what}&store=${store}` +
-    (opts?.category ? `&category=${encodeURIComponent(opts.category)}` : "") +
-    (opts?.domain ? `&domain=${encodeURIComponent(opts.domain)}` : "") +
-    (opts?.onlyOk === false ? "&only_ok=0" : ""),
+    downloadAuthed(
+      "/api/wtl_export" +
+        `?what=${what}&store=${store}` +
+        (opts?.category ? `&category=${encodeURIComponent(opts.category)}` : "") +
+        (opts?.domain ? `&domain=${encodeURIComponent(opts.domain)}` : "") +
+        (opts?.onlyOk === false ? "&only_ok=0" : ""),
+      `wtl_${what}_${store}.csv`
+    ),
 
   /** Risers + new entrants on known competitors' bestseller pages vs ~a week ago
    *  (droplet-side weekly snapshots; skips products we already imported). Ranked
@@ -1291,7 +1402,7 @@ export const api = {
       category_context?: Record<string, { bucket: string | null; recent: number; live: number }>;
       checked: number;
       window_days: number;
-    }>(`/api/bestseller_movers?store=${store}`),
+    }>(`/api/bestseller_movers?store=${store}`, { authed: true }),
 
   reportBug: (params: {
     title: string;
@@ -1348,8 +1459,16 @@ export const api = {
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.store) qs.set("store", params.store);
     if (params?.product) qs.set("product", params.product);
-    const path = "/api/history" + (qs.toString() ? `?${qs.toString()}` : "");
-    return call<{ entries: HistoryEntry[]; total: number; error?: string }>(path);
+    const q = qs.toString() ? `?${qs.toString()}` : "";
+    // Het pad staat BEWUST in de call en niet in een `const path` erboven:
+    // test_de_ui_stuurt_een_token_naar_elke_gepoorte_route knipt dit bestand in
+    // stukken op `call<` en eist het pad-literal en `authed: true` in HETZELFDE
+    // stuk. Boven de call valt het literal in het vorige stuk en slaat dat
+    // vangnet deze route stil over — precies het soort stilte waar het voor is.
+    return call<{ entries: HistoryEntry[]; total: number; error?: string }>(
+      "/api/history" + q,
+      { authed: true },
+    );
   },
 
   publishCreateVariant: (params: {
@@ -1411,15 +1530,21 @@ export const api = {
       authed: true,
     }),
 
-  /** Poll a running maintenance job for progress. */
+  /** Poll a running maintenance job for progress.
+   *  authed: gepoort sinds 7 dec 2026. Het job-record is het resultaat van
+   *  de jobs hierboven (gevonden winkels, samenvattingen) en de id's zijn
+   *  `job_1`, `job_2`, ... — dus zonder poort las je de uitkomst alsnog. */
   catalogJobStatus: (id: string) =>
-    call<CatalogJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`),
+    call<CatalogJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`, {
+      authed: true,
+    }),
 
   /** All maintenance jobs (newest first), optionally for one store — lets the UI
    *  re-discover running jobs after the modal closes or the page reloads. */
   catalogJobList: (store?: "dk" | "fr" | "fi") =>
     call<{ jobs: CatalogJob[]; error?: string }>(
-      `/api/catalog_job/list${store ? `?store=${store}` : ""}`
+      `/api/catalog_job/list${store ? `?store=${store}` : ""}`,
+      { authed: true },
     ),
 
   /** Read-only: confirm Meta config + that the token reaches the ad account + page.
@@ -1480,7 +1605,9 @@ export const api = {
 
   /** Poll a Meta-draft background job (reuses the catalog-job status route). */
   metaJobStatus: (id: string) =>
-    call<MetaDraftJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`),
+    call<MetaDraftJob>(`/api/catalog_job/status?id=${encodeURIComponent(id)}`, {
+      authed: true,
+    }),
 
   /** Read-only: recent Meta campaigns (id/name/status) — for the link-repair picker.
    *  authed: gated since 7 Dec 2026 (campaign names and statuses were public). */

@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { AnimatedCheckmark } from "@/components/ui/AnimatedCheckmark";
 import { Button } from "@/components/ui/Button";
-import { api, MetaDraftResult } from "@/lib/api";
+import { api, isSessionExpired, MetaDraftResult } from "@/lib/api";
 import { useProduct, colorLabelFor, pickRandomBgReferenceUrl, ProductVerify, PublishResult, saveLastProduct } from "@/lib/product";
 import { MISSING_IMAGES_MSG, retryFixAdvice } from "@/lib/publishChecks";
 import { useStore, StoreKey, STORE_CONFIG } from "@/lib/store";
@@ -313,7 +313,16 @@ function MetaDraftSection({
       let job;
       try {
         job = await api.metaJobStatus(jobId);
-      } catch {
+      } catch (e) {
+        // Een blip overslaan is goed: de job loopt server-side door. Maar een
+        // VERLOPEN SESSIE komt nooit meer goed, en /api/catalog_job/status is
+        // sinds 7 dec gepoort — zonder dit onderscheid bleef deze lus 600 x
+        // 2,5 s = 25 minuten "Working…" tonen zonder één woord uitleg.
+        if (isSessionExpired(e)) {
+          setErr(e instanceof Error ? e.message : String(e));
+          setCanResume(true);
+          return;
+        }
         continue; // transient network blip — keep polling
       }
       const prog = job.total ? ` (${job.processed}/${job.total})` : "";

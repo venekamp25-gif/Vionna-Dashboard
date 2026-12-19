@@ -109,9 +109,16 @@ tells "no URL set" apart from "kill switch on".
 - A proxy that is down falls back to a direct request (logged) rather than
   taking the scraper with it.
 - Verify from anywhere: `curl https://188-166-11-177.nip.io/api/health` →
-  `"scraper_proxy":true`. Then
-  `curl "https://188-166-11-177.nip.io/api/bestseller_scan?domain=murci.co.uk"`
-  should return `ok:true` instead of the 429 "blocked" message.
+  `"scraper_proxy":true`. `proxy_hosts_count` tells you how many shops are on
+  the paid route; the host NAMES need a session token (they are competitor
+  domains).
+- The end-to-end proof used to be an anonymous
+  `curl .../api/bestseller_scan?domain=murci.co.uk`. **Since v1.338.0 that route
+  is gated** — its answer carries `also_at`, i.e. which other of OUR source
+  shops sell the same product, so it handed out the sourcing map. Run the proof
+  from the dashboard instead: /research → ③ Products → scan a store. An
+  anonymous call now returns 401, and that 401 is the gate working, not the
+  proxy failing.
 
 ---
 
@@ -833,9 +840,41 @@ curl "https://188-166-11-177.nip.io/api/selftest?what=scraper_proxy"
   bug #31 was reported for.
 
 Other ungated checks worth knowing: `/api/health`, `/api/version`,
-`/api/scraper_proxy_status`, `/api/keyword_research_status?probe=1` (calls
-DataForSEO and reports account + balance), and `/api/bestseller_scan?domain=X`
-(the real end-to-end proof that competitor access works).
+`/api/scraper_proxy_status` and `/api/keyword_research_status?probe=1` (calls
+DataForSEO and reports account + balance).
+
+`/api/bestseller_scan?domain=X` used to be in that list as the end-to-end proof
+that competitor access works. It is **gated since v1.338.0**: its answer is the
+sourcing map (bestsellers plus `also_at` — which other of our source shops sell
+the same product). The same applies to the rest of that family: `/api/history`,
+`/api/deletion_log`, `/api/known_competitors`, `/api/known_sources`,
+`/api/blocked_sources`, `/api/wtl_stores`, `/api/wtl_export` and
+`/api/bestseller_movers`. All nine answered 200 to anyone with the URL until
+7 Dec 2026.
+
+Gated in the same round, and for sharper reasons — these are **writes** that
+anyone with the URL could fire: `/api/wtl_stores/refresh` (starts an Apify run,
+so it cost real money), `/api/wtl_stores/add`, `/api/wtl_stores/niche` (a
+scrape burst over up to 300 shops from OUR ip), `/api/wtl_stores/classify`
+(costs money *and* can rewrite a shop's dropship verdict) and
+`/api/wtl_stores/override` (sets the manual approval that survives
+re-classification). Plus the other half of those gates:
+`/api/catalog_job/status` and `/api/catalog_job/list` — the job ids are `job_1`,
+`job_2`, … and `/list` handed over the newest 50 with their summaries, so the
+*result* of a gated job stayed readable.
+
+Three lists pin this down in `backend/tests/test_sourcing_routes_gated.py`:
+`GEPOORT` (reads), `GEPOORT_POST` (writes) and `GEPOORT_JOB`. Add a route to the
+right one if it touches the same data. A new `/api/wtl_stores/<x>` POST without
+a gate fails `test_elke_schrijfroute_van_de_store_finder_staat_in_de_lijst` on
+its own — that is the net for the next time this is forgotten. The browser side
+has its own net in `frontend/tests/sourcingGate.test.ts`.
+
+When you gate a route here, look for two things before you call it done: an
+HTTP **self-call** from another route (`/api/wtl_export` calls `/api/wtl_stores`
+— without `_self_headers()` its CSV goes silently empty, not red), and any
+**`<a href>`** pointing at it (a link cannot send a header, so you get a 401
+*and* a navigation away from the page).
 
 Deliberately **not** done: handing the routine a session token. It reads
 untrusted input — scraped competitor HTML and bug reports typed by others — so a

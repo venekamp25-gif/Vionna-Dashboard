@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, DiscoverLive, WtlStore, WtlStoresResponse } from "@/lib/api";
+import { api, DiscoverLive, isSessionExpired, WtlStore, WtlStoresResponse } from "@/lib/api";
 import { StoreKey, STORE_CONFIG, STORE_KEYS } from "@/lib/store";
 import { Button } from "@/components/ui/Button";
 
@@ -140,10 +140,19 @@ export function WhatToListWorkbench() {
   const [scanning, setScanning] = useState(false);
   const [movers, setMovers] = useState<Awaited<ReturnType<typeof api.bestsellerMovers>> | null>(null);
   const [moversLoading, setMoversLoading] = useState(false);
+  const [moversErr, setMoversErr] = useState<string | null>(null);
 
   const [funnelType, setFunnelType] = useState<TypeRow | null>(null);
   const [wtlStores, setWtlStores] = useState<Awaited<ReturnType<typeof api.wtlStores>> | null>(null);
   const [storesLoading, setStoresLoading] = useState(false);
+  // Waarom er geen lijst is. Zonder dit onderscheid toonde een 401 op het
+  // gepoorte /api/wtl_stores (7 dec 2026) de tekst "No known competitor stores
+  // yet" -- een STORING als OORDEEL, en nog een vertrouwenwekkend oordeel ook:
+  // je zou een winkel gaan toevoegen die er al lang in staat.
+  const [storesErr, setStoresErr] = useState<string | null>(null);
+  // Sommige markten mislukt en andere niet? Dan is de lijst niet fout maar
+  // INCOMPLEET, en dat moet erbij staan voor je 'm als volledig leest.
+  const [storesPartial, setStoresPartial] = useState<string | null>(null);
   // UIT by default: dit is de SOURCING-lat (>=50k lokale bezoekers). Die eist in
   // DK ~77k bezoekers om de omzetdrempel te halen — per definitie een gevestigd
   // merk. Als weergavefilter verborg hij precies de dropshippers die je zoekt.
@@ -160,6 +169,30 @@ export function WhatToListWorkbench() {
   const [trafficRefreshing, setTrafficRefreshing] = useState(false);
   const [discovering, setDiscovering] = useState(false);
   const [discoverMsg, setDiscoverMsg] = useState<string | null>(null);
+  // De CSV's gaan sinds de poort van 7 dec via een fetch-met-token in plaats van
+  // een <a href>. Daarom hebben ze hier een eigen bezig/fout-staat nodig: een
+  // mislukte download is nu een melding op de pagina, geen lege tab.
+  const [csvBusy, setCsvBusy] = useState<"stores" | "products" | "bestsellers" | null>(null);
+  // De traffic-refresh had geen eigen melding; zie refreshTraffic.
+  const [trafficMsg, setTrafficMsg] = useState<string | null>(null);
+
+  const [csvMsg, setCsvMsg] = useState<string | null>(null);
+
+  const downloadCsv = async (
+    what: "stores" | "products" | "bestsellers",
+    opts?: { category?: string; onlyOk?: boolean; domain?: string },
+  ) => {
+    setCsvBusy(what);
+    setCsvMsg(null);
+    try {
+      await api.downloadWtlExport(what, funnelMarket, opts);
+    } catch (e) {
+      setCsvMsg(`✕ CSV mislukt: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setCsvBusy(null);
+    }
+  };
+
   // Live progress of a discovery run: found stores appear here one by one while
   // the job runs (the old version showed nothing for up to 10 minutes).
   const [discoverLive, setDiscoverLive] = useState<DiscoverLive | null>(null);
@@ -182,8 +215,16 @@ export function WhatToListWorkbench() {
   useEffect(() => {
     setMoversLoading(true);
     api.bestsellerMovers(moversStore)
-      .then(setMovers)
-      .catch(() => setMovers(null))
+      .then((r) => {
+        setMovers(r);
+        setMoversErr(null);
+      })
+      // Ook hier: /api/bestseller_movers is sinds 7 dec gepoort, dus "kon niet"
+      // kan "log opnieuw in" betekenen. Dat staat er dan.
+      .catch((e: unknown) => {
+        setMovers(null);
+        setMoversErr(e instanceof Error ? e.message : null);
+      })
       .finally(() => setMoversLoading(false));
   }, [moversStore]);
 
@@ -204,21 +245,41 @@ export function WhatToListWorkbench() {
     // quiet = background refresh (a discovery run just added a store): keep the
     // list on screen instead of flashing it to "Loading stores…" every poll.
     if (!opts?.quiet) setStoresLoading(true);
+    const fouten: unknown[] = [];
     try {
       const per = await Promise.all(
         markets.map((m) =>
           api
             .wtlStores(m)
             .then((r) => ({ m, r }))
-            .catch(() => null)
+            .catch((e: unknown) => {
+              fouten.push(e);
+              return null;
+            })
         )
       );
       if (seq !== loadSeq.current) return; // a newer load is in flight or done
       const ok = per.filter(Boolean) as { m: StoreKey; r: WtlStoresResponse }[];
       if (ok.length === 0) {
         setWtlStores(null);
+        setStoresPartial(null);
+        // Geen enkele markt antwoordde: zeg WAT er mis is. isSessionExpired
+        // geeft de "ververs en log opnieuw in"-tekst; anders de melding van de
+        // server zelf, want die is al in mensentaal.
+        const e = fouten[0];
+        setStoresErr(
+          e instanceof Error
+            ? e.message
+            : "Could not load the competitor stores. Try reloading this page."
+        );
         return;
       }
+      setStoresErr(null);
+      setStoresPartial(
+        fouten.length > 0
+          ? `${fouten.length} of ${markets.length} markets did not answer — this list is incomplete.`
+          : null
+      );
       const byDomain = new Map<string, WtlStore & { _market: StoreKey; _also: StoreKey[] }>();
       for (const { m, r } of ok) {
         for (const st of r.stores ?? []) {
@@ -316,19 +377,46 @@ export function WhatToListWorkbench() {
     }
   };
 
+  /** Eén poll-ronde op een achtergrondjob.
+   *
+   *  null = even geen contact (blip, of de server is herstart) — de lussen
+   *  hieronder tellen die missers en melden het na vijf. Een VERLOPEN SESSIE
+   *  gooit wel door: dan heeft wachten geen zin en moet je het zien, want
+   *  /api/catalog_job/status is sinds 7 dec gepoort. Zonder dit onderscheid
+   *  bleef de traffic-lus vijf minuten stil draaien op een 401. */
+  const pollJob = (id: string) =>
+    api.metaJobStatus(id).catch((e: unknown) => {
+      if (isSessionExpired(e)) throw e;
+      return null;
+    });
+
   const refreshTraffic = async () => {
     setTrafficRefreshing(true);
+    setTrafficMsg(null);
     try {
       const start = await api.wtlStoresRefresh();
       if (!start.job_id) throw new Error(start.error || "could not start");
+      // Deze lus was de enige zonder missers-teller: hij draaide 120 x 2,5 s =
+      // vijf minuten stil door en laadde daarna gewoon de lijst opnieuw. Met de
+      // poort op de job-status (7 dec) zou een dode sessie precies dat worden:
+      // vijf minuten spinner en geen woord. Nu vijf missers en een melding.
+      let misses = 0;
       for (let i = 0; i < 120; i++) {
         await new Promise((r) => setTimeout(r, 2500));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
-        if (j && j.status !== "running") break;
+        const j = await pollJob(start.job_id);
+        if (!j) {
+          if (++misses >= 5) {
+            setTrafficMsg("\u26a0 Lost contact with the job (server restarted?) — press Refresh traffic again");
+            return;
+          }
+          continue;
+        }
+        misses = 0;
+        if (j.status !== "running") break;
       }
       await loadStores(storeMarkets);
-    } catch {
-      /* stores list simply stays as-is */
+    } catch (e) {
+      setTrafficMsg(`\u2715 ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       setTrafficRefreshing(false);
     }
@@ -349,7 +437,7 @@ export function WhatToListWorkbench() {
       let misses = 0;
       for (let i = 0; i < 400; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
+        const j = await pollJob(start.job_id);
         if (!j) {
           if (++misses >= 5) {
             setClassifyMsg("⚠ Lost contact with the job (server restarted?) — press Verify again");
@@ -408,7 +496,7 @@ export function WhatToListWorkbench() {
       let misses = 0;
       for (let i = 0; i < 960; i++) {
         await new Promise((r) => setTimeout(r, 2500));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
+        const j = await pollJob(start.job_id);
         if (!j) {
           // A blip is fine; a job the server no longer knows (restart) is not —
           // don't sit on "Discovering…" for 40 minutes.
@@ -465,7 +553,7 @@ export function WhatToListWorkbench() {
       let misses = 0;
       for (let i = 0; i < 240; i++) {
         await new Promise((r) => setTimeout(r, 2500));
-        const j = await api.metaJobStatus(start.job_id).catch(() => null);
+        const j = await pollJob(start.job_id);
         if (!j) {
           if (++misses >= 5) {
             setNicheMsg("⚠ Lost contact with the job (server restarted?) — press Check niche again");
@@ -895,7 +983,9 @@ export function WhatToListWorkbench() {
           {moversLoading ? (
             <p className="text-[12px] text-text-faint">Checking competitor bestseller pages… (~10s)</p>
           ) : !movers ? (
-            <p className="text-[12px] text-text-faint">Couldn&apos;t check right now — try reloading this page.</p>
+            <p className="text-[12px] text-text-faint">
+              {moversErr ?? "Couldn't check right now — try reloading this page."}
+            </p>
           ) : movers.movers.length === 0 ? (
             <p className="text-[12px] text-text-faint">
               No new risers this week ({movers.checked} stores checked).
@@ -1165,25 +1255,33 @@ export function WhatToListWorkbench() {
                 ? "Checking niche…"
                 : `🧵 Check niche${(wtlStores?.niche_missing ?? 0) > 0 ? ` (${wtlStores?.niche_missing})` : ""}`}
             </button>
-            <a
-              href={api.wtlExportUrl("stores", funnelMarket, { onlyOk: false })}
-              className="text-accent hover:underline"
+            <button
+              type="button"
+              onClick={() => void downloadCsv("stores", { onlyOk: false })}
+              disabled={csvBusy !== null}
+              className="text-accent hover:underline disabled:opacity-50"
               title="Download the full ranked store list (score, exact local/total visits, trend) as a CSV for Excel / Google Sheets"
             >
-              ⬇ Stores CSV
-            </a>
-            <a
-              href={api.wtlExportUrl("products", funnelMarket, {
-                category: funnelType?.category ?? undefined,
-                onlyOk: onlyEnough,
-              })}
-              className="text-accent hover:underline"
+              {csvBusy === "stores" ? "Downloading…" : "⬇ Stores CSV"}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void downloadCsv("products", {
+                  category: funnelType?.category ?? undefined,
+                  onlyOk: onlyEnough,
+                })
+              }
+              disabled={csvBusy !== null}
+              className="text-accent hover:underline disabled:opacity-50"
               title={`Download the WORK LIST: every qualifying store × its bestsellers${funnelType ? ` (only ${funnelType.label})` : ""} — empty Status column, already-imported flags and product URLs. First download can take ~1 min.`}
             >
-              ⬇ Work list CSV
-            </a>
+              {csvBusy === "products" ? "Downloading…" : "⬇ Work list CSV"}
+            </button>
           </div>
 
+          {trafficMsg && <p className="text-[11.5px] text-red-400 mb-3">{trafficMsg}</p>}
+          {csvMsg && <p className="text-[11.5px] text-red-400 mb-3">{csvMsg}</p>}
           {discoverMsg && <p className="text-[11.5px] text-text-dim mb-3">{discoverMsg}</p>}
           {nicheMsg && <p className="text-[11.5px] text-text-dim mb-3">{nicheMsg}</p>}
           {(discovering || discoverLive) && (
@@ -1272,8 +1370,11 @@ export function WhatToListWorkbench() {
           )}
           {classifyMsg && <p className="text-[11.5px] text-text-dim mb-3">{classifyMsg}</p>}
 
+          {storesPartial && <p className="text-[11.5px] text-amber-400 mb-2">{storesPartial}</p>}
           {storesLoading ? (
             <p className="text-[12px] text-text-faint">Loading stores…</p>
+          ) : storesErr ? (
+            <p className="text-[12px] text-amber-400">{storesErr}</p>
           ) : !wtlStores || wtlStores.stores.length === 0 ? (
             <p className="text-[12px] text-text-faint">No known competitor stores yet — add one below.</p>
           ) : (
@@ -1489,10 +1590,23 @@ export function WhatToListWorkbench() {
                                       )
                                     )
                                       return;
+                                    // Dit ving de fout eerst met een LEGE
+                                    // catch: een mislukte klik deed zichtbaar
+                                    // niets. Met de poort op deze route
+                                    // (7 dec) zou een dode sessie precies dat
+                                    // worden — de chip verandert niet en
+                                    // niemand weet waarom.
+                                    setAddMsg(null);
                                     void api
                                       .wtlStoreOverride(s.domain, next)
                                       .then(() => loadStores(storeMarkets))
-                                      .catch(() => {});
+                                      .catch((err: unknown) =>
+                                        setAddMsg(
+                                          `\u2715 ${s.domain}: ${
+                                            err instanceof Error ? err.message : String(err)
+                                          }`,
+                                        ),
+                                      );
                                   }}
                                   onKeyDown={(e) => e.stopPropagation()}
                                   className="text-[10px] text-accent hover:underline cursor-pointer"
@@ -1742,13 +1856,15 @@ export function WhatToListWorkbench() {
               Open ↗
             </a>
             {scan && scan.ok && (
-              <a
-                href={api.wtlExportUrl("bestsellers", funnelMarket, { domain: scan.domain })}
-                className="text-[12px] px-3 h-9 inline-flex items-center rounded-[10px] border border-accent text-accent hover:bg-[var(--accent-soft)] transition"
+              <button
+                type="button"
+                onClick={() => void downloadCsv("bestsellers", { domain: scan.domain })}
+                disabled={csvBusy !== null}
+                className="text-[12px] px-3 h-9 inline-flex items-center rounded-[10px] border border-accent text-accent hover:bg-[var(--accent-soft)] transition disabled:opacity-50"
                 title="Download this store's full bestseller list as a CSV (position, title, type, price, already-imported, URL) — same format as the stores export"
               >
-                ⬇ Bestsellers CSV
-              </a>
+                {csvBusy === "bestsellers" ? "Downloading…" : "⬇ Bestsellers CSV"}
+              </button>
             )}
           </div>
 

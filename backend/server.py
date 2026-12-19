@@ -1072,6 +1072,25 @@ def _self_headers():
     return {'X-Droplet-Token': _mint_droplet_token()}
 
 
+def _caller_has_droplet_token():
+    """Heeft DEZE beller een geldig sessie-token? Zonder af te breken.
+
+    Voor routes die open MOETEN blijven (de health-check) maar waarvan een veld
+    gevoelig is. require_droplet_token geeft een 401; dit geeft True/False zodat
+    de route het veld kan weglaten in plaats van de deur te sluiten.
+    Zonder secret op de machine: alleen lokale dev telt als ingelogd, nooit een
+    externe beller - zelfde fail-closed keuze als de poort zelf."""
+    try:
+        kop = request.headers.get('X-Droplet-Token', '')
+    except Exception:
+        # Geen request-context (achtergrondthread). False is hier de veilige
+        # kant: liever een veld weglaten dan het per ongeluk meesturen.
+        return False
+    if DROPLET_TOKEN_SECRET:
+        return _verify_droplet_token(kop)
+    return os.getenv('DEV_LOCAL') == '1'
+
+
 def _is_genuinely_local():
     """True only for a DIRECT same-machine call (the in-process self-updater
     hitting http://127.0.0.1:PORT with no proxy in front), NOT for anything proxied
@@ -1273,7 +1292,11 @@ def status():
 @app.route('/api/health')
 def health():
     """System health for the admin panel (#7): version, per-store auth, Anthropic,
-    Higgsfield CLI, and backup status. Non-sensitive (booleans + counts) — ungated."""
+    Higgsfield CLI, and backup status. Non-sensitive (booleans + counts) — ungated.
+    Blijft OPEN met opzet: een health-check die een token nodig heeft kan niet
+    melden dat het token stuk is. Daarom staan hier alleen booleans en aantallen,
+    en wordt het enige veld dat namen bevat (`proxy_hosts`: concurrentwinkels die
+    ons weigerden) weggelaten voor een beller zonder sessie-token."""
     try:
         with open(os.path.join(_BASE_DIR, 'version.txt')) as f:
             ver = f.read().strip()
@@ -1318,6 +1341,15 @@ def health():
         # empty list means everything is going out over the free direct route.
         'scraper_proxy': bool(_scraper_proxies('https://example.com/products/x.json')),
         'scraper_proxy_failing': _proxy_health_snapshot()['proxy_failing'],
+        # Of de sessiepoort op DEZE machine kan werken. Een boolean, nooit de
+        # waarde. Zonder dit veld is "het geheim staat niet op de droplet"
+        # (503 op elke gepoorte route) van buiten niet te onderscheiden van
+        # "mijn sessie is verlopen" (401) -- en sinds 7 dec 2026 zitten er 16
+        # routes achter die poort in plaats van alleen de mutaties. Een
+        # health-check die juist dat niet kan melden mist waar hij voor is.
+        'droplet_gate': bool(DROPLET_TOKEN_SECRET),
+        # De redactie van de NAMEN zit in _proxy_health_snapshot() zelf, zodat
+        # elke route die hem uitsplat hem meekrijgt. Zie daar.
         'proxy_hosts': _proxy_health_snapshot()['proxy_hosts'],
         'proxy_hosts_count': _proxy_health_snapshot()['proxy_hosts_count'],
         'proxy_requests': _proxy_health_snapshot()['proxy_requests'],
@@ -2098,7 +2130,18 @@ def _proxy_health_snapshot():
             'proxy_last_reason': (h['last_reason']
                                   if h['last_reason'] in _PROXY_HINTS_SAFE else None),
             # Proxy = laatste redmiddel: alleen deze hosts weigerden ons direct.
-            'proxy_hosts': hosts,
+            #
+            # DE NAMEN ALLEEN VOOR EEN INGELOGDE BELLER. Dit is een lijst
+            # concurrentwinkels die wij scrapen, dus dezelfde sourcing-kaart die
+            # 7 dec 2026 achter de poort ging. De redactie staat HIER en niet bij
+            # de routes, omdat deze snapshot door drie routes wordt uitgesplat
+            # (/api/health, /api/scraper_proxy_status en
+            # /api/selftest?what=scraper_proxy) en de eerste versie van die fix
+            # er twee van vergat. Eén plek die de regel kent is er één die een
+            # vierde deur ook meteen dekt.
+            # Het AANTAL blijft open: daar lees je de gezondheid aan af zonder
+            # de kaart weg te geven.
+            'proxy_hosts': hosts if _caller_has_droplet_token() else [],
             'proxy_hosts_count': len(hosts)}
 
 
@@ -8168,6 +8211,40 @@ def _selftest_ttl(what):
     return _SELFTEST_TTL_BY_CHECK.get(what, _SELFTEST_TTL)
 
 
+# De selftest-cache is gesleuteld op ?what= en op NIETS anders. Alles wat per
+# BELLER verschilt mag er dus niet in, want dan bepaalt wie binnen de TTL als
+# eerste klopt wat de VOLGENDE te zien krijgt. Dat gaat twee kanten op en beide
+# zijn stil:
+#   - een ingelogde beller vult de cache met de concurrentnamen, en een anonieme
+#     curl krijgt ze er 120 s lang uit -- precies de sourcing-kaart die 7 dec
+#     2026 achter de poort ging (deze route is bewust ongepoort);
+#   - een anonieme beller vult de cache met een LEGE lijst, en de eigenaar leest
+#     daarna bij zijn eigen diagnose "geen enkele winkel op de betaalde route"
+#     terwijl proxy_hosts_count iets anders zegt. Een gecachet niet-antwoord dat
+#     als oordeel landt.
+# `proxy_hosts` is trouwens ook geen UITKOMST maar data, en deze route belooft
+# in haar eigen docstring alleen uitkomsten.
+_SELFTEST_PER_BELLER = ('proxy_hosts',)
+
+
+def _selftest_zonder_per_beller(result):
+    """Wat er WEL in de cache mag."""
+    return {k: v for k, v in result.items() if k not in _SELFTEST_PER_BELLER}
+
+
+def _selftest_antwoord(result):
+    """Het antwoord zoals DEZE beller het mag zien: de gecachete uitkomst, plus
+    de per-beller velden live opnieuw bepaald bij de ene producent.
+
+    Alleen de tak die de proxy-snapshot uitsplat heeft deze velden, en
+    `proxy_hosts_count` blijft in de cache staan -- dat is dus het betrouwbare
+    teken. Zo verandert de vorm van de andere antwoorden niet."""
+    out = _selftest_zonder_per_beller(result)
+    if 'proxy_hosts_count' in out:
+        out['proxy_hosts'] = _proxy_health_snapshot()['proxy_hosts']
+    return out
+
+
 def _higgsfield_generate_status():
     """What the LAST ?what=higgsfield run found — reads the cache, never spends.
 
@@ -8331,7 +8408,7 @@ def api_selftest():
     now = time.time()
     hit = _SELFTEST_CACHE.get(what)
     if hit and (now - hit['ts']) < _selftest_ttl(what):
-        out = dict(hit['result'])
+        out = _selftest_antwoord(hit['result'])
         out['from_cache'] = True
         out['cache_age_seconds'] = int(now - hit['ts'])
         return jsonify(out)
@@ -8342,13 +8419,16 @@ def api_selftest():
             hit = _SELFTEST_CACHE.get(what)
             now = time.time()
             if hit and (now - hit['ts']) < _selftest_ttl(what):
-                out = dict(hit['result'])
+                out = _selftest_antwoord(hit['result'])
                 out['from_cache'] = True
                 out['cache_age_seconds'] = int(now - hit['ts'])
                 return jsonify(out)
             result = _selftest_higgsfield() if what == 'higgsfield' else _selftest_claude()
-            _SELFTEST_CACHE[what] = {'ts': now, 'result': result}
-        out = dict(result)
+            # Deze twee dragen vandaag geen per-beller velden, maar ze gaan door
+            # dezelfde twee helpers als de rest: een regel die maar op een van
+            # de twee cache-paden staat is precies hoe dit gat ontstond.
+            _SELFTEST_CACHE[what] = {'ts': now, 'result': _selftest_zonder_per_beller(result)}
+        out = _selftest_antwoord(result)
         out['from_cache'] = False
         return jsonify(out)
     if what == 'keywords':
@@ -8387,8 +8467,8 @@ def api_selftest():
                       f'down for scraping; confirm with a real scan.'
             result = {'ok': False, 'inconclusive': True, 'message': msg,
                   **_proxy_health_snapshot()}
-    _SELFTEST_CACHE[what] = {'ts': now, 'result': result}
-    out = dict(result)
+    _SELFTEST_CACHE[what] = {'ts': now, 'result': _selftest_zonder_per_beller(result)}
+    out = _selftest_antwoord(result)
     out['from_cache'] = False
     return jsonify(out)
 
@@ -9773,7 +9853,13 @@ def catalog_job_start():
     return jsonify({'job_id': jid, 'status': 'running'})
 
 
+# GEPOORT 7 dec 2026: dit is de ANDERE HELFT van de poorten hierboven.
+# De job-id's zijn `job_1`, `job_2`, ... (zie _job_new) — te raden in een
+# paar seconden. Het antwoord is het hele job-record: result, summary,
+# errors en bij een discovery-job de live lijst met gevonden winkels.
+# De schrijfroute dichtzetten en de uitkomst open laten is een halve fix.
 @app.route('/api/catalog_job/status')
+@require_droplet_token
 def catalog_job_status():
     jid = request.args.get('id', '')
     with _JOBS_LOCK:
@@ -9783,7 +9869,10 @@ def catalog_job_status():
         return jsonify(dict(j))
 
 
+# GEPOORT 7 dec 2026: geeft de 50 nieuwste jobs mét id en samenvatting.
+# Dit maakte het raden hierboven zelfs onnodig: je kreeg de id's cadeau.
 @app.route('/api/catalog_job/list')
+@require_droplet_token
 def catalog_job_list():
     """All jobs (optionally filtered by store), newest first — lets the UI
     re-discover running jobs after the modal is closed or the page reloaded."""
@@ -17165,7 +17254,12 @@ _bs_cache_load()
 _bs_prod_cache_load()
 
 
+# GEPOORT 7 dec 2026: dit antwoord is onze sourcing-kaart. Niet alleen de
+# bestsellerlijst van de genoemde winkel, maar ook `also_at` — welke ANDERE
+# van onze bronwinkels hetzelfde product verkopen. Wie dat anoniem kan
+# opvragen leest onze hele concurrentenlijst uit, winkel voor winkel.
 @app.route('/api/bestseller_scan')
+@require_droplet_token
 def api_bestseller_scan():
     """Scan a competitor store's best-selling page: ordered top products enriched
     with type/price/age + per-category counts. ?domain=X&force=1. Cached 12h."""
@@ -17223,7 +17317,11 @@ def _blocked_reason(host):
     return 'flagged as not a dropshipper'
 
 
+# GEPOORT 7 dec 2026: de blokkeerlijst vertelt WELKE winkels we bekeken en
+# waarom we ze afkeurden — research die we niet weggeven. De POST stond
+# bovendien open: iedereen kon er een domein in of uit schrijven.
 @app.route('/api/blocked_sources', methods=['GET', 'POST'])
+@require_droplet_token
 def api_blocked_sources():
     """Manage the not-a-dropshipper blocklist. GET lists; POST {add:[{domain,
     reason}], remove:[domain]} updates the file."""
@@ -17299,7 +17397,11 @@ def _known_comp_data():
     return out
 
 
+# GEPOORT 7 dec 2026: dit is de handmatige bronnenlijst (concurrent-URL's).
+# De GET gaf hem weg, de POST was een ONGEAUTHENTICEERDE SCHRIJF: iedereen
+# kon bronnen toevoegen die wij daarna als 'bekend' behandelen.
 @app.route('/api/known_sources', methods=['GET', 'POST'])
+@require_droplet_token
 def api_known_sources():
     """Registry of manually-added competitor source URLs (imports from before
     source-url logging). GET lists; POST {add:[{url, product_name?}]} appends
@@ -17339,7 +17441,11 @@ def api_known_sources():
     return jsonify({'added': added, 'skipped': skipped, 'total': len(cur)})
 
 
+# GEPOORT 7 dec 2026: de lijst zelf. Dit is de kortste route naar onze
+# sourcing-kaart die er bestaat. De scraper stuurt sinds vandaag een token
+# mee (bestseller_watch._known_competitors).
 @app.route('/api/known_competitors')
+@require_droplet_token
 def api_known_competitors():
     return jsonify({'competitors': _known_comp_data()})
 
@@ -17953,7 +18059,12 @@ def _wtl_refresh_traffic(force=False):
         _WTL_TRAFFIC_LOCK.release()
 
 
+# GEPOORT 7 dec 2026: gerangschikte concurrentwinkels met lokale
+# SimilarWeb-cijfers en onze eigen score — maanden research in een JSON.
+# LET OP: /api/wtl_export doet hier een self-call; die stuurt sindsdien
+# _self_headers() mee, anders levert de CSV stil 0 regels.
 @app.route('/api/wtl_stores')
+@require_droplet_token
 def api_wtl_stores():
     """Step 2 of the What-to-list funnel: known competitor stores for a market,
     with LOCAL SimilarWeb traffic (cached). Read-only; refresh runs via the job
@@ -18083,7 +18194,12 @@ def api_wtl_stores():
                     'apify_configured': bool(os.getenv('APIFY_TOKEN', '').strip())})
 
 
+# GEPOORT 7 dec 2026: deze POST start een APIFY-RUN. Hij stond open voor
+# het hele internet, dus iedereen met de URL kon onze Apify-credits
+# opstoken door hem in een lus aan te roepen. Van alle gaten in deze
+# familie was dit de enige die direct GELD kostte.
 @app.route('/api/wtl_stores/refresh', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_refresh():
     """Kick a background traffic refresh (one Apify run over stale domains).
     Returns a job id pollable via /api/catalog_job/status."""
@@ -18107,7 +18223,11 @@ def api_wtl_stores_refresh():
     return jsonify({'job_id': jid, 'status': 'running'})
 
 
+# GEPOORT 7 dec 2026: schrijft een domein in onze funnel. Open betekende:
+# iedereen kon winkels in onze bronnenlijst zetten (en er wordt meteen
+# een niche-check op gedaan, dus ook een uitgaande call per keer).
 @app.route('/api/wtl_stores/add', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_add():
     """Add a competitor store (bare domain or URL) to the funnel's store list."""
     raw = str((request.get_json(silent=True) or {}).get('domain') or '').strip().lower()
@@ -18164,7 +18284,12 @@ def _add_niche_allowed(domain):
 _WTL_NICHE_JOB_LOCK = threading.Lock()
 
 
+# GEPOORT 7 dec 2026: start een achtergrondjob die tot 300 winkels
+# bevraagt, 8 parallel. Open betekende dat een vreemde een scrape-golf
+# vanaf ONS IP kon starten — en dat is precies hoe je geblokkeerd raakt
+# en daarna de betaalde proxy nodig hebt.
 @app.route('/api/wtl_stores/niche', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_niche():
     """Background job: niche-check (womenswear or not) every store in the pool
     without a fresh verdict. Body: {max?} (default 150, cap 300). One
@@ -18199,7 +18324,11 @@ def api_wtl_stores_niche():
     return jsonify({'job_id': jid, 'status': 'running'})
 
 
+# GEPOORT 7 dec 2026: de ergste van de familie. Deze CSV zet per winkel de
+# bestsellers, de prijs, de Product-URL en de kolom 'al geimporteerd' op
+# een rij — ons volledige inkoopboek in een bestand.
 @app.route('/api/wtl_export')
+@require_droplet_token
 def api_wtl_export():
     """CSV export of the funnel so employees can work through a LIST instead of
     re-running the flow per product.
@@ -18216,7 +18345,11 @@ def api_wtl_export():
     only_ok = (request.args.get('only_ok') or '1') != '0'
     self_base = f'http://127.0.0.1:{os.environ.get("PORT", "5000")}'
     try:
-        sj = req.get(f'{self_base}/api/wtl_stores', params={'store': store}, timeout=45).json()
+        # headers: /api/wtl_stores is sinds 7 dec gepoort. Zonder token geeft
+        # deze self-call een 401 en zou de CSV stil leeg zijn — precies de
+        # stille 200 waar we vandaag vanaf willen.
+        sj = req.get(f'{self_base}/api/wtl_stores', params={'store': store},
+                     headers=_self_headers(), timeout=45).json()
     except Exception as e:
         return jsonify({'error': f'stores ophalen faalde: {e}'}), 502
     stores = sj.get('stores') or []
@@ -18592,7 +18725,12 @@ def _wtl_classify_missing(domains, jid=None, cap=10, force=False):
         _WTL_VERDICT_LOCK.release()
 
 
+# GEPOORT 7 dec 2026: de dropship-check. Twee redenen. Hij kost geld
+# (uitgaande fetches + merkanalyse), en met een expliciete domeinlijst
+# zet hij force=True — dus een vreemde kon het OORDEEL over een winkel
+# laten herschrijven. Een poort hoort hier niet alleen om de kosten.
 @app.route('/api/wtl_stores/classify', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_classify():
     """Background job: run the dropship-check (shipping policy + brand signals) for
     stores that don't have a fresh verdict yet. Body: {domains?: [...], max?: n}."""
@@ -18647,7 +18785,12 @@ def api_wtl_stores_classify():
     return jsonify({'job_id': jid, 'status': 'running'})
 
 
+# GEPOORT 7 dec 2026: zet het handmatige oordeel ('ali-verified') dat
+# automatische her-classificatie OVERLEEFT. Open betekende: iedereen kon
+# elke winkel permanent als goedgekeurde bron markeren. Van alle vijf
+# schrijfroutes is dit de taaiste: zo'n vlag gaat er niet vanzelf af.
 @app.route('/api/wtl_stores/override', methods=['POST'])
+@require_droplet_token
 def api_wtl_stores_override():
     """Manual sourcing judgement per store: {'domain', 'override': 'ali-verified'|null}.
     'ali-verified' = the employee FOUND the store's products on AliExpress, so it's a
@@ -19873,7 +20016,11 @@ def _bs_snapshots_by_domain():
     return out
 
 
+# GEPOORT 7 dec 2026: stijgers en nieuwkomers bij de concurrenten die WIJ
+# volgen. Wie dit leest weet welke winkels we in de gaten houden en wat we
+# daar volgende week gaan listen.
 @app.route('/api/bestseller_movers')
+@require_droplet_token
 def api_bestseller_movers():
     """Risers + new entrants on known competitors' bestseller pages vs ~a week
     ago. Scans (12h-cached), snapshots weekly to bs_snapshots.jsonl, diffs the
@@ -19974,8 +20121,19 @@ def api_bestseller_movers():
 
 
 @app.route('/api/history')
+@require_droplet_token
 def history():
     """Return the publish log as a list of entries, most recent first.
+
+    Gated 2026-12-07. Anonymously this route handed out 3.935 entries, each with
+    `source_url`: the competitor page the product was sourced from. That is the
+    whole sourcing map, and it broke our own rule that the source URL stays
+    backend-only (which is why it is in neither the metafield nor the Google
+    feed). /api/export_data serves the same publish history and was already
+    behind this gate, so this was a forgotten front door, not a choice.
+    NOTE: keep the decorators adjacent. test_de_ui_stuurt_een_token_naar_elke_
+    gepoorte_route reads the consecutive @-lines under @app.route; a comment in
+    between makes it read this route as ungated and silently skip it.
 
     Query params:
       - limit (default 200, max 500)
@@ -28146,9 +28304,15 @@ def _deletion_watch_check():
 
 
 @app.route('/api/deletion_log')
+@require_droplet_token
 def deletion_log():
     """Read-only: recent product-deletion events seen by the watchdog (same
-    sensitivity class as /api/history — product names + admin author names)."""
+    sensitivity class as /api/history — product names + admin author names).
+
+    Gated 2026-12-07. It had zero callers — not one in the frontend, nowhere in
+    the scraper, nothing scheduled — so it was readable by anyone and used by
+    nobody. The watchdog already files the same lines into bug_reports, which
+    sits behind require_team_access, so nothing is lost by closing this."""
     try:
         limit = min(500, int(request.args.get('limit', 100) or 100))
     except Exception:

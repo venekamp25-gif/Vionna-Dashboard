@@ -32,7 +32,7 @@ export function ReviewStep() {
   const { data, patch, setData, syncActiveView, clearDraft } = useProduct();
   const { setStore } = useStore();
   const { takenSlugs: takenNameSlugs, unavailable: namesUnavailable } = useUsedNames();
-  const { entries: recentHistory } = useRecentHistory(200);
+  const { entries: recentHistory, unavailable: historyUnavailable } = useRecentHistory(200);
   const [publishing, setPublishing] = useState(false);
   const [publishingStore, setPublishingStore] = useState<StoreKey | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -56,6 +56,18 @@ export function ReviewStep() {
     // Catches accidental double-publishes when the publish flow errored halfway,
     // OR when the user resumes an old draft and forgets that already shipped.
     const dup = findRecentDuplicate(recentHistory, data.name, 7);
+    // Laadde de geschiedenis niet, dan is "geen treffer" geen uitkomst maar een
+    // gat. Zeggen dus, net als bij een namenlijst die niet laadde: onbekend is
+    // niet uniek. Waarschuwen, nooit blokkeren -- de medewerker beslist.
+    if (historyUnavailable) {
+      checks.push({
+        id: "duplicate-unchecked",
+        label: "Could not check for a recent duplicate",
+        level: "warn",
+        detail:
+          "The publish history did not load, so a double publish of this name would not be caught here. Refresh the page (Ctrl+Shift+R) and log in again if needed.",
+      });
+    }
     if (dup) {
       let when = "recently";
       try {

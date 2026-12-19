@@ -19,6 +19,13 @@ export interface RecentEntry {
 export function useRecentHistory(limit = 200) {
   const [entries, setEntries] = useState<RecentEntry[]>([]);
   const [loading, setLoading] = useState(true);
+  // Kwam de geschiedenis NIET binnen? Dan is een lege lijst geen meetresultaat.
+  // Zonder deze vlag leest "nul treffers" als "dit is geen dubbele publicatie",
+  // en precies die waarschuwing is het hele doel van deze hook. Sinds
+  // /api/history gepoort is (7 dec 2026) kan dat een 401 of een 503 zijn, en
+  // dan verdween de check stil -- dezelfde regel als bij de namenlijst:
+  // onbekend is niet uniek.
+  const [unavailable, setUnavailable] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -27,15 +34,18 @@ export function useRecentHistory(limit = 200) {
       .then((r) => {
         if (cancelled) return;
         setEntries(r.entries ?? []);
+        setUnavailable(false);
       })
-      .catch(() => {})
+      .catch(() => {
+        if (!cancelled) setUnavailable(true);
+      })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
     return () => { cancelled = true; };
   }, [limit]);
 
-  return { entries, loading };
+  return { entries, loading, unavailable };
 }
 
 /**
