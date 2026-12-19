@@ -1979,8 +1979,20 @@ def _derive_color_from_handle(handle):
     if not tokens:
         return None
     last = tokens[-1]
-    # Two-word colours: "royal-blue", "dusty-pink", "light-grey"
-    if len(tokens) >= 2 and _HANDLE_COLOR_MODIFIER.match(tokens[-2]):
+    # Two-word colours: "royal-blue", "dusty-pink", "light-grey". The two words
+    # are only joined when the SECOND one is itself a colour. _is_color_kw()
+    # says yes as soon as ANY word in the string is a colour word, so checking
+    # the JOINED candidate let a modifier that doubles as a colour ("rose",
+    # "navy") drag an unlisted product-type noun in with it:
+    # "aline-navy-tote" derived "Navy Tote", "aline-rose-clutch" derived
+    # "Rose Clutch", "sac-rose-cuir" derived "Rose Cuir". tote/clutch/shopper
+    # are exactly the words real competitor handbag pages use, and _job_cutline
+    # writes this value straight onto theme.cutline on the live store -- the
+    # same invented-swatch failure as the Aline "Handtasche" mess, by a
+    # different route. Checking `last` on its own refuses those and leaves
+    # every real two-word colour working.
+    if (len(tokens) >= 2 and _HANDLE_COLOR_MODIFIER.match(tokens[-2])
+            and _is_color_kw(last.capitalize())):
         candidate = f'{tokens[-2].capitalize()} {last.capitalize()}'
     else:
         candidate = last.capitalize()
