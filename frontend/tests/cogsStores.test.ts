@@ -96,6 +96,7 @@ test("an unknown store key is shown, never dropped", () => {
 test("known stores get their brand name", () => {
   assert.equal(storeLabel("dk"), "Vionna DK");
   assert.equal(storeLabel("nl"), "Light Supplier NL");
+  assert.equal(storeLabel("thelightsupplier-8195"), "Light Supplier .com");
 });
 
 test("sorting on percentage puts the worst on top", () => {

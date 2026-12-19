@@ -35,6 +35,7 @@ const STORE_LABELS: Record<string, string> = {
   fi: "Vionna FI",
   nl: "Light Supplier NL",
   de: "Light Supplier DE",
+  "thelightsupplier-8195": "Light Supplier .com", // the report sends its shop domain
 };
 
 export function storeLabel(key: string): string {
