@@ -26,6 +26,7 @@
     "lib/buildInfo.ts",
     "lib/claudeStatus.ts",
     "lib/spyShield.ts",
+    "lib/paypalTracking.ts",
     "lib/afterQuotation.ts",
     "lib/competitorSizes.ts",
     "lib/typeCheck.ts",

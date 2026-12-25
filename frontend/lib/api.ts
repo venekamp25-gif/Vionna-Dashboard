@@ -26,6 +26,7 @@ import type {
 import type { LightHints } from "./lightImport";
 import type { NameStoreStatus } from "./lightNames";
 import type { SsStoreSummary, SsByAction } from "./spyShield";
+import type { PtSummary } from "./paypalTracking";
 import type { TypeCheck } from "./typeCheck";
 
 const BACKEND_URL =
@@ -1150,6 +1151,11 @@ export const api = {
       `/api/cogs/overview?scope=${scope}${force ? "&refresh=1" : ""}`,
       { authed: true }
     ),
+
+  // ── PayPal-tracking ──
+  // The overview of the TrackiPal replacement on the droplet: read-only,
+  // session token only, never a tracking number or capture id.
+  paypalTrackingSummary: () => call<PtSummary>("/api/paypal_tracking/summary", { authed: true }),
 
   // ── Spy Shield ──
   // The beacon log lives on the droplet (backend/spy_shield.jsonl); the summary

@@ -293,6 +293,49 @@ the drawer; `group` A (€2,95) / B (€4,95) / `off` (own devices, `?ptest=off`
 
 ---
 
+## 📦 PayPal-tracking overview (since v1.345.0)
+
+`/paypal-tracking` shows, per PayPal order of the last 60 days, whether its
+tracker is in PayPal: the dashboard of the TrackiPal replacement (venek, 25 Dec
+2026: "wat er wel of niet goed verstuurd is"). The coupling itself is **not in
+this repo**: it runs on this droplet from `/opt/paypal-tracking`
+(`paypalsync.timer`, every 2 h at :20 NL; source in `~/Documents/paypal-tracking`).
+After each fixed run it writes `/opt/paypal-tracking/log/overzicht.json`; this
+backend only reads that file and never calls PayPal.
+
+- **Route:** `GET /api/paypal_tracking/summary`, gated by the session token only
+  (`@require_droplet_token`, never `X-Notify-Token`). Path override:
+  `PAYPAL_OVERZICHT_PATH`; size cap 2 MB. `vionna-backend` runs as root, so it
+  can read the root-only log folder.
+- **Never a number:** a row carries only order name, ship day, carrier, status and
+  a fixed Dutch text. The route re-checks every field against an allow-list and
+  regexes, scrubs any long digit-bearing token from texts (`_pp_tekst`) and counts
+  dropped rows in `weggelaten`. Never add tracking numbers, capture ids or customer
+  data: every portal login sees this page (the employee too).
+- **Never "all good" by accident:** no file, an unreadable file or an unknown
+  `versie` → `available: false` with a reason; older than 270 min (two missed
+  runs) or more than 10 min in the future → `stale: true` (`toekomst` for the
+  latter) and the page turns red; a store the coupling could not read keeps its
+  previous section with `storing` set. The headline is green only when, on top
+  of that, `uitkomst` is `goed`, `storingen` (names only, e.g. `herstel`) is
+  empty, DE and .com are both there (`ontbreekt`) and were updated by the last
+  run (`niet_in_run`; a store time after the file counts as not updated), and
+  nothing was left out (`weggelaten`, `onvolledig`). The first problem leads
+  the headline and every other problem follows as its own sentence, ending with
+  the red count; a store is named once.
+- **Statuses:** `in_paypal` (also "other carrier", left alone like TrackiPal),
+  `niet_in_paypal` and `anders` (red: not or differently in PayPal; `anders`
+  means a brake on that store), `geannuleerd` (cancelled in PayPal, left alone)
+  and `shopify` (a report: Shopify lacks what PayPal needs) are orange.
+- **Files:** `_paypal_overzicht()` in `server.py` + `backend/tests/test_paypal_overzicht.py`;
+  `frontend/lib/paypalTracking.ts` (pure, `tests/paypalTracking.test.ts`),
+  `components/paypal-tracking/PaypalTrackingWorkbench.tsx`,
+  `app/(protected)/paypal-tracking/page.tsx`. Links: portal home and the Home Decor header.
+- **Changing the file format:** change the coupling (`bewaar_overzicht` in
+  `paypalsync.py`) and this route together, and bump `versie`.
+
+---
+
 ## 🔎 Import type check (since v1.324.0)
 
 Carina (30 Sep 2026): the competitor page's TITLE and description said

@@ -11724,6 +11724,155 @@ def api_ptest_summary():
     return jsonify(_ptest_summary(days=days, with_url=with_url, window=window))
 
 
+# --- PayPal-tracking overzicht (de TrackiPal-vervanger op deze droplet) ---
+# De koppeling (/opt/paypal-tracking, een eigen systemd-dienst) schrijft na elke
+# vaste run een klein overzicht: per PayPal-bestelling van de laatste 60 dagen of
+# de tracker in PayPal staat. Alleen bestelnummer, verzenddag, vervoerder en de
+# stand: nooit een trackingnummer, betaalnummer of klantgegeven. Deze route leest
+# alleen dat bestand (nooit PayPal of Shopify), laat alles weg wat er niet in
+# hoort, en zegt het eerlijk als het overzicht ontbreekt, onleesbaar of oud is:
+# dat is nooit "alles goed". Alleen met een sessietoken van het portaal (niet met
+# X-Notify-Token: die reist ook in ?token=-URL's van cron-job.org).
+PAYPAL_OVERZICHT_PATH = os.getenv('PAYPAL_OVERZICHT_PATH', '/opt/paypal-tracking/log/overzicht.json')
+PAYPAL_OVERZICHT_MAX_BYTES = 2 * 1024 * 1024
+PAYPAL_OVERZICHT_OUD_MIN = 270      # de koppeling draait elke 2 uur: na 4,5 uur zonder nieuw overzicht is het oud
+PAYPAL_OVERZICHT_TOEKOMST_MIN = 10  # een overzicht uit de toekomst (een klok klopt niet) is nooit vers
+PAYPAL_OVERZICHT_WINKEL_MARGE_S = 300   # een winkel uit de laatste run heeft dezelfde tijd als het overzicht
+_PP_STATUSSEN = ('in_paypal', 'niet_in_paypal', 'anders', 'geannuleerd', 'shopify')
+_PP_WINKELS = (('de', 'DE'), ('com', '.com'), ('nl', 'NL'))
+_PP_VERWACHT = ('de', 'com')        # deze winkels leest elke vaste run (paypalsync.service: --store de,com)
+_PP_STORINGEN = ('de', 'com', 'nl', 'herstel', '*')   # wat de laatste run niet kon nakijken: alleen deze namen
+_PP_TELLERS = ('paypal', 'nog_niet_verzonden', 'geannuleerd', 'terugbetaald', 'melding', 'trackers')
+_PP_ORDER_RX = re.compile(r'#?[A-Za-z]{0,6}\d{1,7}(?:-\d{1,3})?')
+_PP_DAG_RX = re.compile(r'\d{4}-\d{2}-\d{2}')
+# een reeks van 10 of meer letters en cijfers met een cijfer erin kan een tracking- of betaalnummer zijn: die komt nooit
+# in het antwoord. Per hele reeks bekeken (lineair: een regex die vanaf elke plek vooruitkeek, was kwadratisch op een
+# lange reeks zonder cijfer)
+_PP_REEKS_RX = re.compile(r'[A-Za-z0-9]+')
+
+
+def _pp_is_nummer(reeks):
+    return len(reeks) >= 10 and any(c.isdigit() for c in reeks)
+
+
+def _pp_vervoerder(v):
+    """De vervoerder komt uit een vrij veld in Shopify: alleen een gewone naam (letters, ook met accent, hooguit 3
+    cijfers, spatie en . & - _, hooguit 40 tekens, geen lange reeks letters en cijfers, geen woord van 14 of meer
+    tekens zonder kleine letter), anders niets. De koppeling filtert zelf ook (strenger: een naam zonder één cijfer);
+    dit is de tweede deur, die ook PayPal's codes doorlaat (zoals POSTNL_INTERNATIONAL)."""
+    if not (isinstance(v, str) and 1 <= len(v) <= 40 and all(c.isalnum() or c in ' .&-_' for c in v)):
+        return None
+    if sum(c.isdigit() for c in v) > 3 or any(_pp_is_nummer(m.group()) for m in _PP_REEKS_RX.finditer(v)):
+        return None
+    woorden = ''.join(c if c.isalnum() else ' ' for c in v).split()
+    if any(len(w) >= 14 and not any(c.islower() for c in w) for w in woorden):
+        return None
+    return v
+
+
+def _pp_tijd(s):
+    """ISO-tijd met zone (de koppeling schrijft UTC met 'Z') → datetime in UTC, anders None. Ook een tijd buiten het
+    bereik (jaar 9999 met een zone) is None: nooit een fout 500."""
+    try:
+        d = datetime.datetime.fromisoformat(str(s).replace('Z', '+00:00'))
+        return d.astimezone(datetime.timezone.utc) if d.tzinfo else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _pp_tekst(s):
+    return _PP_REEKS_RX.sub(lambda m: '…' if _pp_is_nummer(m.group()) else m.group(), str(s or ''))[:300]
+
+
+def _paypal_overzicht(nu=None):
+    nu = nu or datetime.datetime.now(datetime.timezone.utc)
+    pad = PAYPAL_OVERZICHT_PATH
+    try:
+        if os.path.getsize(pad) > PAYPAL_OVERZICHT_MAX_BYTES:
+            return {'available': False, 'reason': 'Het overzicht is groter dan verwacht en is niet gelezen.'}
+        with open(pad, encoding='utf-8') as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return {'available': False,
+                'reason': 'Er is nog geen overzicht: de koppeling schrijft het na de eerstvolgende vaste run.'}
+    except (OSError, ValueError, RecursionError):     # RecursionError: heel diep geneste JSON
+        return {'available': False, 'reason': 'Het overzicht is onleesbaar.'}
+    if not isinstance(doc, dict) or doc.get('versie') != 1 or not isinstance(doc.get('winkels'), dict):
+        return {'available': False, 'reason': 'Het overzicht heeft een onbekende vorm.'}
+    gemaakt = _pp_tijd(doc.get('gemaakt'))
+    if not gemaakt:
+        return {'available': False, 'reason': 'Het overzicht heeft geen leesbare tijd.'}
+    leeftijd = int((nu - gemaakt).total_seconds() // 60)
+    toekomst = leeftijd < -PAYPAL_OVERZICHT_TOEKOMST_MIN
+    winkels = []
+    # een winkel die er niet uitziet zoals verwacht (onbekende code, geen object) telt mee: dan is het nooit "alles goed"
+    bekend = {code for code, _ in _PP_WINKELS}
+    onvolledig = sum(1 for code, w in doc['winkels'].items() if code not in bekend or not isinstance(w, dict))
+    storingen = doc.get('storingen', [])
+    if not isinstance(storingen, list):
+        onvolledig += 1
+        storingen = []
+    for code, naam in _PP_WINKELS:
+        w = doc['winkels'].get(code)
+        if not isinstance(w, dict):
+            continue
+        rijen, weg = [], 0
+        if not isinstance(w.get('rijen'), list):
+            weg += 1                # de hele lijst onleesbaar: ook dat zegt het portaal
+        for r in w.get('rijen') if isinstance(w.get('rijen'), list) else []:
+            order = r.get('order') if isinstance(r, dict) else None
+            status = r.get('status') if isinstance(r, dict) else None
+            if not (isinstance(order, str) and _PP_ORDER_RX.fullmatch(order) and status in _PP_STATUSSEN):
+                weg += 1            # niet stil: het portaal zegt hoeveel rijen het niet liet zien
+                continue
+            dag, verv = r.get('verzonden'), r.get('vervoerder')
+            rijen.append({
+                'order': order,
+                'verzonden': dag if isinstance(dag, str) and _PP_DAG_RX.fullmatch(dag) else None,
+                'vervoerder': _pp_vervoerder(verv),
+                'status': status,
+                'tekst': _pp_tekst(r.get('tekst')),
+            })
+        tel = w.get('tellers') if isinstance(w.get('tellers'), dict) else {}
+        bijgewerkt = _pp_tijd(w.get('bijgewerkt'))
+        storing = _pp_tekst(w['storing']) if w.get('storing') else None
+        winkels.append({
+            'code': code,
+            'naam': naam,
+            'bijgewerkt': bijgewerkt.strftime('%Y-%m-%dT%H:%M:%SZ') if bijgewerkt else None,
+            'storing': storing,
+            # een winkel die elke vaste run leest, zonder storing en toch niet in de laatste run bijgewerkt: wat je ziet is
+            # dan niet van nu (nooit "alles goed"). Een andere winkel (NL, uit een losse run) toont gewoon zijn eigen tijd.
+            # Een winkeltijd ná het bestand (klok of bestand fout) is ook niet na te gaan: telt als niet bijgewerkt
+            'niet_in_run': code in _PP_VERWACHT and not storing and (
+                bijgewerkt is None or abs((gemaakt - bijgewerkt).total_seconds()) > PAYPAL_OVERZICHT_WINKEL_MARGE_S),
+            'tellers': {k: v for k, v in tel.items() if k in _PP_TELLERS and type(v) is int and v >= 0},
+            'per_status': {s: sum(1 for x in rijen if x['status'] == s) for s in _PP_STATUSSEN},
+            'weggelaten': weg,
+            'rijen': rijen,
+        })
+    aanwezig = {w['code'] for w in winkels}
+    return {
+        'available': True,
+        'generated_at': gemaakt.strftime('%Y-%m-%dT%H:%M:%SZ'),
+        'age_minutes': max(0, leeftijd),
+        'stale': toekomst or leeftijd > PAYPAL_OVERZICHT_OUD_MIN,
+        'toekomst': toekomst,
+        'dagen': doc['dagen'] if type(doc.get('dagen')) is int else None,
+        'uitkomst': doc.get('uitkomst') if doc.get('uitkomst') in ('goed', 'bevinding', 'storing') else None,
+        'storingen': [s for s in _PP_STORINGEN if s in storingen],
+        'ontbreekt': [naam for code, naam in _PP_WINKELS if code in _PP_VERWACHT and code not in aanwezig],
+        'onvolledig': onvolledig,
+        'winkels': winkels,
+    }
+
+
+@app.route('/api/paypal_tracking/summary', methods=['GET'])
+@require_droplet_token
+def api_paypal_tracking_summary():
+    return jsonify(_paypal_overzicht())
+
+
 # --- Bug-report intake (queued for CEO's Claude Code session) ---
 
 import base64 as _b64
