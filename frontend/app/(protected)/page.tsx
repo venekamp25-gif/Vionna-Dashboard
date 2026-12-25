@@ -138,6 +138,11 @@ export default function PortalPicker() {
             </Link>
           ))}
         </div>
+
+        <p className="text-[12.5px] text-text-dim mt-8">
+          Ook: <Link href="/paypal-tracking" className="text-accent hover:underline">PayPal-tracking</Link>{" "}
+          — wat de koppeling (de vervanger van TrackiPal) per bestelling in PayPal zette.
+        </p>
       </main>
     </>
   );

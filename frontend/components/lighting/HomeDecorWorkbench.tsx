@@ -115,6 +115,9 @@ export function HomeDecorWorkbench() {
           <Link href="/" className="text-[12px] text-text-faint hover:text-text transition-colors">
             ← All portals
           </Link>
+          <a href="/paypal-tracking" target="_blank" rel="noopener" className="text-[12px] text-text-faint hover:text-text transition-colors">
+            PayPal-tracking ↗
+          </a>
         </div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
           {!isBlank(draft) && (
